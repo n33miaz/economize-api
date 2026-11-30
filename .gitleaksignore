@@ -9,3 +9,19 @@
 # usado para provar que o filtro de limite NAO guarda o token. O teste hoje monta
 # o valor em tempo de execucao; a linha antiga segue no historico.
 7b5667d24d93445cc12342cecfd4ca4973e58813:src/test/java/br/com/economize/config/RateLimitFilterTest.java:generic-api-key:206
+
+# Falsos positivos (generic-api-key) conferidos em 30/11/2026: todos sao literais de teste ou de exemplo,
+# inventados e legiveis, sem nenhuma chave real -- "troque-por-um-segredo-..." no .env.example, as chaves
+# mestras de teste em Base64 ("teste-de-chave-mestra" e "segunda-chave-mestra"), chaves de IA de mentira
+# ("sk-proj-<foobar em Base64>", "sk-ant-chave-do-usuario", "sk-proj-chave-do-usuario") e "senha-forte-123".
+# Ficam no historico; a varredura agendada da main falhava toda semana por causa deles.
+4f6ef4d9bec09e06328eb7b0a7acbc9610dd285c:.env.example:generic-api-key:11
+756923a015ddc62a480dbd49e8beb39405cb015f:src/test/java/br/com/economize/service/privacy/AccountPrivacyIntegrationTest.java:generic-api-key:56
+821bc294c7abef11781d0b4bf843b2f33e395af7:src/test/java/br/com/economize/security/SecretCipherTest.java:generic-api-key:15
+821bc294c7abef11781d0b4bf843b2f33e395af7:src/test/java/br/com/economize/security/SecretCipherTest.java:generic-api-key:16
+821bc294c7abef11781d0b4bf843b2f33e395af7:src/test/java/br/com/economize/security/SecretCipherTest.java:generic-api-key:17
+821bc294c7abef11781d0b4bf843b2f33e395af7:src/test/java/br/com/economize/service/ai/AiChatCallerFactoryTest.java:generic-api-key:40
+821bc294c7abef11781d0b4bf843b2f33e395af7:src/test/java/br/com/economize/service/ai/AiChatCallerFactoryTest.java:generic-api-key:41
+821bc294c7abef11781d0b4bf843b2f33e395af7:src/test/java/br/com/economize/service/ai/UserAiSettingsServiceTest.java:generic-api-key:41
+821bc294c7abef11781d0b4bf843b2f33e395af7:src/test/java/br/com/economize/service/ai/UserAiSettingsServiceTest.java:generic-api-key:42
+f23d5836c3101eaab32a382d90bfcea31fdc32d3:src/test/resources/application.properties:generic-api-key:32
