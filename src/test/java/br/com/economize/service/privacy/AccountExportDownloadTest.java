@@ -122,8 +122,9 @@ class AccountExportDownloadTest {
     @DisplayName("passado o limite de envio, o servidor fecha a conexão parada e libera a exportação")
     void stalledDownloadIsCutAtTheLimit() throws IOException {
         try (Socket stalled = startDownload(token)) {
+            // a vaga, e não o arquivo, diz que o limite passou: no Linux o nome some logo ao abrir
+            await().atMost(PATIENCE).untilAsserted(() -> startDownload(token).close());
             await().atMost(PATIENCE).untilAsserted(() -> assertThat(filesLeft()).isEmpty());
-            startDownload(token).close();
 
             // o que já estava na rede ainda chega; o ZIP inteiro, não
             stalled.setSoTimeout((int) PATIENCE.toMillis());
@@ -136,6 +137,16 @@ class AccountExportDownloadTest {
     /** Pede a exportação, lê só até o fim dos cabeçalhos e para de ler. */
     private Socket startDownload(String bearer) throws IOException {
         Socket socket = new Socket();
+        try {
+            requestExport(socket, bearer);
+            return socket;
+        } catch (IOException | AssertionError refused) {
+            socket.close();
+            throw refused;
+        }
+    }
+
+    private void requestExport(Socket socket, String bearer) throws IOException {
         // antes do connect: é o que limita a janela anunciada ao servidor
         socket.setReceiveBufferSize(8 * 1024);
         socket.connect(new InetSocketAddress("localhost", port));
@@ -150,7 +161,6 @@ class AccountExportDownloadTest {
             head.append((char) next);
         }
         assertThat(head.toString()).startsWith("HTTP/1.1 200").containsIgnoringCase("application/zip");
-        return socket;
     }
 
     /** Lê até o servidor fechar; estourar o tempo de leitura reprova, porque a conexão ficou aberta. */
