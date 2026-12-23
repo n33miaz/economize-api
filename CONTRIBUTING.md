@@ -1,45 +1,58 @@
 # Como o trabalho anda neste repositório
 
-Três branches, e o que separa uma da outra é **o quanto já foi provado**.
+Três branches, e **produção sai de `develop`**: o que é juntado ali vai ao ar.
 
 ```
 develop  ──►  homolog  ──►  main
    │            │             │
-   │            │             └─ economize-api            (o que o dono usa)
-   │            └─ economize-api-homolog                  (onde a migration estreia)
-   └─ ninguém publica daqui; é onde o trabalho acontece
+   │            │             └─ ninguém publica daqui; é a cópia de segurança
+   │            └─ ambiente aposentado; o branch é só passagem para a main
+   └─ economize-api                                      (o que o dono usa)
 ```
+
+Quem diz isso ao Render é o `render.yaml` (`branch: develop`, `autoDeploy: true`).
+
+## Checks obrigatórios
+
+Os três branches exigem os mesmos quatro, verdes no commit que entra:
+
+- `Build & Test`: a suíte;
+- `Migrations contra Postgres`: as migrations num banco de verdade;
+- `Segredos no histórico`: a varredura de segredo;
+- `CodeQL (Java)`: padrão inseguro no código.
+
+A regra **vale para o administrador também**. Proteção que o dono contorna num
+clique é combinado, não portão; quem quiser passar por cima precisa desligá-la
+antes, de propósito e à vista. Force-push e apagar o branch também são recusados.
 
 ## develop
 
-Onde o trabalho acontece. Aceita push direto e roda a esteira inteira: suíte,
-migrations contra Postgres de verdade, varredura de segredo, CodeQL.
+Onde o trabalho acontece e **de onde produção é publicada**. O trabalho entra
+por pull request: push direto de commit que ainda não passou pelos checks é
+recusado. O Render publica em `economize-api` a cada merge, e é por isso que o
+portão está no GitHub e não no Render: o Render publica o que chega, então o
+filtro precisa estar em quem deixa chegar.
+
+Depois de cada merge, o workflow `Conferir produção` espera o commit novo
+aparecer no ar e faz uma conferência só de leitura. Se algo falha, ele abre uma
+issue com o passo que falhou.
+
+Para desfazer uma publicação: Rollback no painel do Render, e depois a correção
+por pull request.
 
 ## homolog
 
-Recebe merge de `develop`. O Render publica em `economize-api-homolog`, que tem
-**banco próprio**, **segredo próprio** e o conector bancário desligado.
+Recebe merge de `develop`. O ambiente `economize-api-homolog` foi aposentado, e
+hoje nada é publicado daqui; a definição dele está guardada em
+`render.homolog.yaml`, para o caso de voltar.
 
-É aqui que uma migration roda pela primeira vez contra um banco que pode
-quebrar sem consequência. Antes de existir este ambiente, toda migration
-estreava contra a conta que o dono usa de verdade.
-
-O portão aqui é **o mesmo da `main`**: suíte, migrations contra Postgres,
-varredura de segredo e CodeQL, todos obrigatórios. Por um tempo `homolog`
-cobrou menos, e o efeito era o contrário do que o ambiente existe para fazer —
-um segredo vazado ou um achado de CodeQL só aparecia no último portão, quando
-já estava em homologação.
+Sem ele, o único ensaio de uma migration antes de produção é o check
+`Migrations contra Postgres`.
 
 ## main
 
-Recebe merge de `homolog`, **por pull request e com a esteira verde** — é o que
-a proteção de branch exige. O Render publica em `economize-api` no mesmo
-instante, e é por isso que o portão está no GitHub e não no Render: o Render
-publica o que chega, então o filtro precisa estar em quem deixa chegar.
-
-Não há push direto em `main` — e a regra **vale para o administrador também**.
-Proteção que o dono contorna num clique é combinado, não portão; quem quiser
-passar por cima precisa desligá-la antes, de propósito e à vista.
+Recebe merge de `homolog`, por pull request. Não publica nada: fica como cópia
+de segurança do que já rodou em produção.
 
 ## Migration
 
