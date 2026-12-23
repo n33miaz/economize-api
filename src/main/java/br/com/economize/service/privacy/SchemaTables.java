@@ -1,11 +1,11 @@
 package br.com.economize.service.privacy;
 
+import org.springframework.jdbc.core.ConnectionCallback;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import javax.sql.DataSource;
-import java.sql.Connection;
 import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
@@ -18,15 +18,19 @@ import java.util.Set;
  * {@code sweep_run_items}, só lida por SQL nativo) não existe lá. Exportar e
  * apagar pulam a tabela ausente em vez de quebrar; no Postgres todas existem.
  * Lido uma vez: o schema não muda com a aplicação no ar.
+ *
+ * <p>Pelo {@link JdbcTemplate}, e não direto do {@link DataSource}: quem pergunta
+ * já está numa transação, e uma segunda conexão aqui travaria o pool cheio de
+ * exportações que esperam umas pelas outras.
  */
 @Component
 public class SchemaTables {
 
-    private final DataSource dataSource;
+    private final JdbcTemplate jdbc;
     private volatile Set<String> names;
 
     public SchemaTables(DataSource dataSource) {
-        this.dataSource = dataSource;
+        this.jdbc = new JdbcTemplate(dataSource);
     }
 
     public boolean exists(String table) {
@@ -36,14 +40,13 @@ public class SchemaTables {
     private Set<String> names() {
         Set<String> loaded = names;
         if (loaded != null) return loaded;
-        Set<String> found = new HashSet<>();
-        try (Connection connection = dataSource.getConnection();
-             ResultSet rs = connection.getMetaData().getTables(null, null, "%", new String[]{"TABLE"})) {
-            while (rs.next()) found.add(rs.getString("TABLE_NAME").toLowerCase(Locale.ROOT));
-        } catch (SQLException e) {
-            throw new IllegalStateException("Não foi possível ler as tabelas do banco", e);
-        }
-        names = Set.copyOf(found);
+        names = jdbc.execute((ConnectionCallback<Set<String>>) connection -> {
+            Set<String> found = new HashSet<>();
+            try (ResultSet rs = connection.getMetaData().getTables(null, null, "%", new String[]{"TABLE"})) {
+                while (rs.next()) found.add(rs.getString("TABLE_NAME").toLowerCase(Locale.ROOT));
+            }
+            return Set.copyOf(found);
+        });
         return names;
     }
 }

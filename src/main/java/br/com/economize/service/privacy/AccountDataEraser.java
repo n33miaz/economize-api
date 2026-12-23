@@ -40,6 +40,16 @@ public class AccountDataEraser {
     private static final String AFFECTED_MEMBERS = "select id from family_members where group_id in ("
             + OWNED_GROUPS + ") or user_id = :uid";
 
+    /**
+     * O aceite de convite marca o convite e depois insere o membro, e essa
+     * inserção trava a linha da casa pela FK. Travar os dois aqui, na MESMA
+     * ordem, faz a contagem de membros esperar o aceite em curso e barra os
+     * seguintes até o commit, sem uma transação travar a outra.
+     */
+    private static final List<String> HOUSEHOLD_LOCKS = List.of(
+            "select id from family_invites where group_id in (" + OWNED_GROUPS + ") for update",
+            "select id from family_groups where owner_user_id = :uid for update");
+
     /** Tabela + comando, na ordem em que precisam rodar. */
     private record Step(String table, String sql) {
     }
@@ -124,8 +134,11 @@ public class AccountDataEraser {
      * Recusa se a pessoa criou uma casa que ainda tem outros membros: apagar a
      * conta desfaria a casa de todos sem ninguém ter pedido. Não existe
      * transferência de dono, então a saída é remover os membros ou desfazer.
+     *
+     * <p>Chamar dentro da transação que apaga: é ela que segura as travas.
      */
     public void requireNoHouseholdToOrphan(UUID userId) {
+        for (String lock : HOUSEHOLD_LOCKS) jdbc.queryForList(lock, params(userId));
         Integer others = jdbc.queryForObject(
                 "select count(*) from family_members m where m.group_id in (" + OWNED_GROUPS + ") "
                         + "and m.user_id <> :uid",

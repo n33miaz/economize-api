@@ -7,6 +7,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.util.StreamUtils;
 
 import javax.sql.DataSource;
 import java.io.IOException;
@@ -48,7 +49,9 @@ import java.util.zip.ZipOutputStream;
  * <p><b>Streaming.</b> Cada linha vai do {@code ResultSet} direto para o ZIP; não
  * há lista de entidades nem CSV inteiro montado em memória. As consultas rodam
  * numa transação só leitura em REPEATABLE READ: o retrato sai coerente mesmo
- * que um sync do banco grave no meio do download.
+ * que um sync do banco grave no meio da leitura. A transação dura o que durar a
+ * escrita em {@code out}, então {@code out} nunca pode ser a rede: quem envia é
+ * o {@link AccountExportService}, depois que ela termina.
  */
 @Component
 public class AccountDataExporter {
@@ -217,14 +220,10 @@ public class AccountDataExporter {
         return WITHHELD_COLUMNS.contains(name) || SECRET_LIKE.matcher(name).matches();
     }
 
-    /**
-     * Escreve o ZIP inteiro em {@code out}. Não fecha {@code out} além do
-     * fechamento do próprio ZIP (que fecha o fluxo de baixo, como o publicador
-     * de streaming espera).
-     */
+    /** Escreve o ZIP inteiro em {@code out}, sem fechá-lo: quem abriu ainda vai lê-lo. */
     public void write(UUID userId, OutputStream out) {
         readOnlySnapshot.executeWithoutResult(status -> {
-            try (ZipOutputStream zip = new ZipOutputStream(out, StandardCharsets.UTF_8)) {
+            try (ZipOutputStream zip = new ZipOutputStream(StreamUtils.nonClosing(out), StandardCharsets.UTF_8)) {
                 Map<String, Integer> counts = new LinkedHashMap<>();
                 for (Export export : EXPORTS) {
                     // tabela que só existe no Postgres (sem entidade JPA) não existe no H2 de teste

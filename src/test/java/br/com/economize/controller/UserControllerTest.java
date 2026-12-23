@@ -12,7 +12,7 @@ import br.com.economize.security.JwtAuthenticationFilter;
 import br.com.economize.security.JwtUtil;
 import br.com.economize.security.SecurityConfig;
 import br.com.economize.service.PasswordService;
-import br.com.economize.service.privacy.AccountDataExporter;
+import br.com.economize.service.privacy.AccountExportService;
 import br.com.economize.service.privacy.AccountPrivacyService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -64,7 +64,7 @@ class UserControllerTest {
 
     // exportar e excluir têm suíte própria, com o banco de verdade (AccountPrivacyIntegrationTest)
     @MockitoBean
-    private AccountDataExporter accountDataExporter;
+    private AccountExportService accountExportService;
 
     @MockitoBean
     private AccountPrivacyService accountPrivacyService;

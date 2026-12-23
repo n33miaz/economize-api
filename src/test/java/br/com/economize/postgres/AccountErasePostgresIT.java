@@ -5,16 +5,23 @@ import br.com.economize.model.BankTransaction;
 import br.com.economize.model.User;
 import br.com.economize.repository.BankTransactionRepository;
 import br.com.economize.service.privacy.AccountDataEraser;
+import br.com.economize.service.privacy.AccountDataExporter;
+import br.com.economize.service.privacy.SchemaTables;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -33,6 +40,9 @@ class AccountErasePostgresIT extends PostgresIntegrationBase {
 
     @Autowired
     private AccountDataEraser eraser;
+
+    @Autowired
+    private SchemaTables tables;
 
     @Autowired
     private BankTransactionRepository bankTransactionRepository;
@@ -129,6 +139,62 @@ class AccountErasePostgresIT extends PostgresIntegrationBase {
                 .isInstanceOf(ResourceConflictException.class);
 
         assertThat(bankTransactionRepository.countByUserId(owner.getId())).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("quem entra na casa durante a exclusão não a perde: a exclusão espera e recusa")
+    void joinInProgressMakesTheDeletionWaitAndRefuse() throws Exception {
+        User owner = novoUsuario();
+        User joining = novoUsuario();
+        UUID group = uuid();
+        UUID invite = uuid();
+        tx.executeWithoutResult(s -> {
+            jdbc.update("insert into family_groups (id, name, owner_user_id) values (?, 'Casa', ?)",
+                    group, owner.getId());
+            jdbc.update("insert into family_members (id, group_id, user_id, role, share_scope) "
+                    + "values (?, ?, ?, 'OWNER', 'TOTALS')", uuid(), group, owner.getId());
+            jdbc.update("insert into family_invites (id, group_id, created_by, code_hash, expires_at) "
+                    + "values (?, ?, ?, ?, now() + interval '1 day')", invite, group, owner.getId(), "h-" + invite);
+        });
+
+        // os mesmos dois passos do aceite de convite, na mesma ordem
+        assertThatThrownBy(() -> comTravaSegura(() -> {
+            jdbc.update("update family_invites set used_at = now() where id = ?", invite);
+            jdbc.update("insert into family_members (id, group_id, user_id, role, share_scope) "
+                    + "values (?, ?, ?, 'MEMBER', 'TOTALS')", uuid(), group, joining.getId());
+            return "entrou";
+        }, () -> {
+            eraser.eraseAll(owner.getId());
+            return "apagou";
+        })).hasCauseInstanceOf(ResourceConflictException.class);
+
+        assertThat(jdbc.queryForObject("select count(*) from family_members where group_id = ?",
+                Integer.class, group)).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("exportação lê todas as tabelas do schema real, inclusive as que só existem no Postgres")
+    void exportReadsEveryTable() throws Exception {
+        User me = novoUsuario();
+        UUID myTx = lancamento(me, "MEU");
+        UUID run = uuid();
+        tx.executeWithoutResult(s -> {
+            jdbc.update("insert into sweep_runs (id, user_id, kind) values (?, ?, 'INTERNAL_TRANSFER')",
+                    run, me.getId());
+            jdbc.update("insert into sweep_run_items (run_id, transaction_id) values (?, ?)", run, myTx);
+        });
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+        new AccountDataExporter(jdbc.getDataSource(), tx.getTransactionManager(), tables).write(me.getId(), out);
+
+        Map<String, String> files = new HashMap<>();
+        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(out.toByteArray()))) {
+            for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+                files.put(entry.getName(), new String(zip.readAllBytes(), StandardCharsets.UTF_8));
+            }
+        }
+        assertThat(files.get("limpezas_lancamentos.csv")).contains(run.toString()).contains(myTx.toString());
+        assertThat(files.get("lancamentos.csv")).contains("MEU");
     }
 
     // --- apoio ---

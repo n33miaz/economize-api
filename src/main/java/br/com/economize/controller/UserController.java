@@ -15,7 +15,7 @@ import br.com.economize.repository.TransactionRepository;
 import br.com.economize.repository.UserRepository;
 import br.com.economize.security.JwtUtil;
 import br.com.economize.service.PasswordService;
-import br.com.economize.service.privacy.AccountDataExporter;
+import br.com.economize.service.privacy.AccountExportService;
 import br.com.economize.service.privacy.AccountPrivacyService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -24,20 +24,20 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
-import org.springframework.core.io.buffer.DataBuffer;
-import org.springframework.core.io.buffer.DataBufferUtils;
-import org.springframework.core.io.buffer.DefaultDataBufferFactory;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.server.reactive.ServerHttpRequest;
+import org.springframework.http.server.reactive.ServerHttpResponse;
+import org.springframework.http.server.reactive.ServerHttpResponseDecorator;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
-import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
+import reactor.netty.DisposableChannel;
+import reactor.netty.http.server.HttpServerResponse;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -45,6 +45,7 @@ import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.TimeoutException;
 
 @RestController
 @RequestMapping("/api/v1/users")
@@ -60,7 +61,7 @@ public class UserController {
     private final BankTransactionRepository bankTransactionRepository;
     private final TransactionRepository transactionRepository;
     private final ReportRepository reportRepository;
-    private final AccountDataExporter accountDataExporter;
+    private final AccountExportService accountExportService;
     private final AccountPrivacyService accountPrivacyService;
 
     @Operation(summary = "Dados do usuário autenticado")
@@ -158,27 +159,33 @@ public class UserController {
             description = "ZIP com um CSV por tipo de dado (UTF-8 com BOM, separador `;`, datas ISO-8601, "
                     + "ponto decimal) e um `LEIA-ME.txt` que explica cada arquivo. Ficam de fora só segredos: "
                     + "hash da senha, chave de IA, segredo e códigos do segundo fator, hashes de convites, "
-                    + "chaves de integração e aparelhos. Gerado em streaming; conta no limite de uso caro.")
+                    + "chaves de integração e aparelhos. Uma exportação por vez: pedir outra com a primeira "
+                    + "ainda em andamento responde 409. Conta no limite de uso caro.")
     @ApiResponse(responseCode = "200", description = "O ZIP, como anexo",
             content = @Content(mediaType = "application/zip",
                     schema = @Schema(type = "string", format = "binary")))
     @GetMapping(value = "/me/export", produces = "application/zip")
-    public Mono<ResponseEntity<Flux<DataBuffer>>> exportMyData(@AuthenticationPrincipal String email) {
-        return Mono.fromCallable(() -> requireUser(email).getId())
-                .subscribeOn(Schedulers.boundedElastic())
-                .map(userId -> {
-                    // cada linha sai do banco direto para a resposta: o ZIP inteiro nunca fica em memória
-                    Flux<DataBuffer> body = Flux.from(DataBufferUtils.outputStreamPublisher(
-                            out -> accountDataExporter.write(userId, out),
-                            DefaultDataBufferFactory.sharedInstance,
-                            task -> Schedulers.boundedElastic().schedule(task)));
-                    return ResponseEntity.ok()
-                            .contentType(MediaType.parseMediaType("application/zip"))
-                            .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
-                                    .filename("economize-meus-dados-" + LocalDate.now() + ".zip")
-                                    .build().toString())
-                            .body(body);
-                });
+    public Mono<Void> exportMyData(@AuthenticationPrincipal String email, ServerHttpResponse response) {
+        // escreve na resposta em vez de devolver o corpo: assim o envio inteiro
+        // fica dentro do deliver, que libera o arquivo qualquer que seja o fim
+        return accountExportService.deliver(() -> requireUser(email).getId(), export -> {
+            HttpHeaders headers = response.getHeaders();
+            headers.setContentType(MediaType.parseMediaType("application/zip"));
+            // com o tamanho declarado, um envio cortado chega como erro, e não como um ZIP menor
+            headers.setContentLength(export.size());
+            headers.setContentDisposition(ContentDisposition.attachment()
+                    .filename("economize-meus-dados-" + LocalDate.now() + ".zip")
+                    .build());
+            return response.writeWith(export.content());
+        }).onErrorResume(TimeoutException.class, tooSlow -> closeConnection(response));
+    }
+
+    /** Com os cabeçalhos já enviados não há erro a responder: resta fechar, e o cliente vê o ZIP cortado. */
+    private static Mono<Void> closeConnection(ServerHttpResponse response) {
+        return Mono.fromRunnable(() -> {
+            HttpServerResponse connection = ServerHttpResponseDecorator.getNativeResponse(response);
+            connection.withConnection(DisposableChannel::dispose);
+        });
     }
 
     @Operation(operationId = "deleteMyAccount", summary = "Excluir a própria conta (LGPD)",

@@ -11,7 +11,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.server.PathContainer;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.http.server.reactive.ServerHttpResponse;
 import org.springframework.lang.NonNull;
@@ -78,9 +80,17 @@ public class RateLimitFilter implements WebFilter {
     // A exportação dos dados (LGPD) entra porque cada chamada lê a conta inteira
     // e monta um ZIP: é a rota mais pesada para o banco, e ninguém precisa dela
     // mais de uma vez por minuto.
+    //
+    // Trocar a senha e desligar o segundo fator entram pelo motivo do login:
+    // conferem a senha, e com uma sessão roubada seriam o lugar de adivinhá-la.
     private static final Set<String> EXPENSIVE_PREFIXES = Set.of(
             "/api/v1/chat", "/api/v1/reports", "/api/v1/ai/settings/test", "/api/v1/family/join",
-            "/api/v1/auth/login", "/api/v1/users/me/export");
+            "/api/v1/auth/login", "/api/v1/users/me/export", "/api/v1/users/me/change-password",
+            "/api/v1/mfa/disable");
+
+    // Excluir a conta também confere senha e código, mas divide o caminho com a
+    // leitura e a edição do perfil: só o DELETE vai para o balde caro.
+    private static final String ACCOUNT_PATH = "/api/v1/users/me";
 
     /** A janela de reposição de todos os baldes. */
     private static final Duration WINDOW = Duration.ofMinutes(1);
@@ -229,9 +239,9 @@ public class RateLimitFilter implements WebFilter {
             return chain.filter(exchange);
         }
 
-        String path = exchange.getRequest().getPath().value();
+        String path = routedPath(exchange.getRequest());
         String key = clientKey(exchange, path);
-        boolean expensive = EXPENSIVE_PREFIXES.stream().anyMatch(path::startsWith);
+        boolean expensive = isExpensive(exchange.getRequest().getMethod(), path);
         boolean byToken = key.startsWith(TOKEN_KEY_PREFIX);
 
         Cache<String, Bucket> buckets = expensive
@@ -283,6 +293,25 @@ public class RateLimitFilter implements WebFilter {
         if (Boolean.TRUE.equals(configuration.getAllowCredentials())) {
             headers.set(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS, "true");
         }
+    }
+
+    private static boolean isExpensive(HttpMethod method, String path) {
+        return EXPENSIVE_PREFIXES.stream().anyMatch(path::startsWith)
+                || (HttpMethod.DELETE.equals(method) && ACCOUNT_PATH.equals(path));
+    }
+
+    /**
+     * O caminho como o roteador o compara: cada segmento decodificado e sem
+     * parâmetros de matriz. No texto cru, {@code /auth/%6cogin} chegaria ao
+     * login sem passar pelo limite dele.
+     */
+    private static String routedPath(ServerHttpRequest request) {
+        StringBuilder path = new StringBuilder();
+        for (PathContainer.Element element : request.getPath().pathWithinApplication().elements()) {
+            path.append(element instanceof PathContainer.PathSegment segment
+                    ? segment.valueToMatch() : element.value());
+        }
+        return path.toString();
     }
 
     private Bucket createBucket(long capacity, Duration window) {

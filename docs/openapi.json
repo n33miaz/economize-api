@@ -10946,7 +10946,7 @@
     },
     "/api/v1/users/me/export": {
       "get": {
-        "description": "ZIP com um CSV por tipo de dado (UTF-8 com BOM, separador `;`, datas ISO-8601, ponto decimal) e um `LEIA-ME.txt` que explica cada arquivo. Ficam de fora só segredos: hash da senha, chave de IA, segredo e códigos do segundo fator, hashes de convites, chaves de integração e aparelhos. Gerado em streaming; conta no limite de uso caro.",
+        "description": "ZIP com um CSV por tipo de dado (UTF-8 com BOM, separador `;`, datas ISO-8601, ponto decimal) e um `LEIA-ME.txt` que explica cada arquivo. Ficam de fora só segredos: hash da senha, chave de IA, segredo e códigos do segundo fator, hashes de convites, chaves de integração e aparelhos. Uma exportação por vez: pedir outra com a primeira ainda em andamento responde 409. Conta no limite de uso caro.",
         "operationId": "exportMyData",
         "responses": {
           "200": {
