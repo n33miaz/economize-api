@@ -25,6 +25,11 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "io.projectreactor*"
         update-types: ["version-update:semver-major"]
+      # Both need Spring Boot 4: Spring Cloud 2025.1 is a minor by number only.
+      - dependency-name: "org.springframework.cloud:spring-cloud-dependencies"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "org.springdoc*"
+        update-types: ["version-update:semver-major"]
     groups:
       # Spring sobe em bloco; PRs separados por artefato do mesmo release só
       # geram conflito entre si
