@@ -46,6 +46,9 @@ public interface FamilyInviteRepository extends JpaRepository<FamilyInvite, UUID
     void deleteByGroupIdAndUsedAtIsNull(UUID groupId);
 
     // Purga oportunista, como em password_reset_tokens: sem job agendado no
-    // projeto, é na emissão que os vencidos saem da tabela
-    void deleteByExpiresAtBefore(OffsetDateTime cutoff);
+    // projeto, é na emissão que os vencidos saem da tabela. Um DELETE só: duas
+    // purgas ao mesmo tempo terminam as duas
+    @Modifying
+    @Query("delete from FamilyInvite i where i.expiresAt < :cutoff")
+    void deleteByExpiresAtBefore(@Param("cutoff") OffsetDateTime cutoff);
 }

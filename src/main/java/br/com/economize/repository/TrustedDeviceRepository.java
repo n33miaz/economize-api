@@ -2,6 +2,9 @@ package br.com.economize.repository;
 
 import br.com.economize.model.TrustedDevice;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -26,7 +29,10 @@ public interface TrustedDeviceRepository extends JpaRepository<TrustedDevice, UU
     /**
      * Purga oportunista dos vencidos. Sem job agendado no projeto, é na hora de
      * lembrar um aparelho novo que os expirados saem da tabela — do mesmo jeito
-     * que os tokens de recuperação de senha.
+     * que os tokens de recuperação de senha, e com um DELETE só: duas purgas ao
+     * mesmo tempo terminam as duas.
      */
-    void deleteByExpiresAtBefore(OffsetDateTime moment);
+    @Modifying
+    @Query("delete from TrustedDevice d where d.expiresAt < :cutoff")
+    void deleteByExpiresAtBefore(@Param("cutoff") OffsetDateTime cutoff);
 }
