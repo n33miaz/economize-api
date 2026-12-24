@@ -85,6 +85,10 @@ public final class DebtClassifier {
     private static final List<String> INSTALLMENT = List.of(
             "parcela", "parcelamento", "parc ", "prestacao");
 
+    /** "Prestação de serviços" é conta de prestador, não prestação de dívida. */
+    private static final Pattern SERVICE_BILL =
+            Pattern.compile("\\bprestacao (?:d[eo]s? )?serv(?:icos?)?\\b");
+
     /**
      * Padrão N/M da parcela.
      *
@@ -111,7 +115,7 @@ public final class DebtClassifier {
         // também quando a palavra é o rótulo inteiro
         String padded = " " + text + " ";
 
-        boolean hasInstallmentWord = containsAny(padded, INSTALLMENT);
+        boolean hasInstallmentWord = containsAny(SERVICE_BILL.matcher(padded).replaceAll(" "), INSTALLMENT);
         Integer[] parts = extractInstallment(text, hasInstallmentWord);
 
         // Rotativo primeiro: "parcelamento de fatura" tem a palavra parcela e

@@ -240,6 +240,19 @@ class InstallmentProjectionServiceTest {
                 .singleElement().satisfies(serie -> assertThat(serie.finished()).isTrue());
     }
 
+    @Test
+    @DisplayName("Parcela que caiu dias antes da virada é a do mês seguinte")
+    void parcelaDeslizadaParaOMesAnterior() {
+        daExtrato(
+                parcela("2026-07-02", "-100.00", "Loja X - Parcela 1/4"),
+                parcela("2026-08-02", "-100.00", "Loja X - Parcela 2/4"),
+                parcela("2026-08-31", "-100.00", "Loja X - Parcela 3/4"));
+
+        assertThat(service.overviewFor(EMAIL, SETEMBRO).series()).singleElement()
+                .extracting(InstallmentProjectionService.Series::lastMonth)
+                .isEqualTo("2026-10");
+    }
+
     private void daExtrato(BankTransaction... transacoes) {
         when(bankTransactionRepository.findAllByUserIdOrderByDateDesc(user.getId()))
                 .thenReturn(List.of(transacoes));
