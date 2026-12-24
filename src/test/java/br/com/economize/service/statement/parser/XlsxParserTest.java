@@ -155,6 +155,44 @@ class XlsxParserTest {
     }
 
     @Test
+    @DisplayName("Fatura de cartão em planilha: compra sai, pagamento entra, e o título é a descrição")
+    void faturaDeCartao() throws IOException {
+        List<ParsedTransaction> semCategoria = parser.parse(planilha(
+                new String[] { "date", "title", "amount" },
+                new Object[][] { { "2026-03-05", "CAFE", 8 }, { "2026-03-06", "Pagamento recebido", "-500,00" } }));
+        List<ParsedTransaction> comCategoria = parser.parse(planilha(
+                new String[] { "date", "category", "title", "amount" },
+                new Object[][] { { "2026-03-05", "outros", "CAFE", 8 } }));
+
+        assertThat(semCategoria).extracting(tx -> tx.getAmount().stripTrailingZeros().toPlainString())
+                .containsExactly("-8", "500");
+        assertThat(semCategoria).extracting(ParsedTransaction::getType).containsExactly("DEBIT", "CREDIT");
+        assertThat(semCategoria).extracting(ParsedTransaction::getDescription)
+                .containsExactly("CAFE", "Pagamento recebido");
+        assertThat(comCategoria).singleElement()
+                .extracting(ParsedTransaction::getType).isEqualTo("DEBIT");
+    }
+
+    @Test
+    @DisplayName("Fatura em planilha: o id é o de quando o sinal e o título não eram lidos")
+    void idDaFaturaNaoMuda() throws IOException {
+        assertThat(parser.parse(planilha(
+                new String[] { "date", "title", "amount" },
+                new Object[][] { { "2026-03-05", "CAFE", 8 }, { "2026-03-05", "PADARIA", 8 } })))
+                .extracting(ParsedTransaction::getExternalId)
+                .containsExactly("XLSX-20260305-8-0-0", "XLSX-20260305-8-0-1");
+    }
+
+    @Test
+    @DisplayName("Cabeçalho parecido com o da fatura mantém o sinal da planilha")
+    void cabecalhoParecidoNaoInverte() throws IOException {
+        assertThat(parser.parse(planilha(
+                new String[] { "date", "title", "amount", "balance" },
+                new Object[][] { { "2026-03-05", "CAFE", -8, 100 } }))).singleElement()
+                .extracting(ParsedTransaction::getType).isEqualTo("DEBIT");
+    }
+
+    @Test
     @DisplayName("Sem coluna de data ou de valor, recusa com mensagem que ensina")
     void recusaSemColunasObrigatorias() throws IOException {
         InputStream semValor = planilha(

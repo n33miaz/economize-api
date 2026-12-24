@@ -4,6 +4,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -13,6 +14,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * O parser de extrato em texto puro (EC-155).
@@ -117,10 +119,25 @@ class TxtParserTest {
                 .isEqualByComparingTo(esperado);
     }
 
-    @Test
-    @DisplayName("Tabulação separa colunas e não junta dois números num valor")
-    void tabulacaoNaoEMilhar() {
-        assertThat(ler("05/03/2026   MERCADO   1\t234,00")).isEmpty();
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"R$\t50,00", "-R$\t50,00"})
+    @DisplayName("Tabulação entre o R$ e o número não descarta a linha")
+    void tabulacaoDepoisDoCifrao(String escrito) {
+        assertThat(ler("05/03/2026\tMERCADO\t" + escrito)).singleElement().satisfies(tx -> {
+            assertThat(tx.getAmount()).isEqualByComparingTo(escrito.startsWith("-") ? "-50.00" : "50.00");
+            assertThat(tx.getDescription()).isEqualTo("MERCADO");
+        });
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"1\t234,00", "R$\t1\t234,00", "-\t50,00", "$50,00"})
+    @DisplayName("Valor que não dá para ler recusa o arquivo e diz a linha")
+    void valorIlegivelRecusaOArquivo(String escrito) {
+        // a tabulação separa colunas: "1<tab>234,00" pode ser 1, 234 ou 1234
+        assertThatThrownBy(() -> ler("EXTRATO\n05/03/2026\tPADARIA\t-8,00\n05/03/2026\tMERCADO\t" + escrito))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Linha 3")
+                .hasMessageContaining(escrito);
     }
 
     @Test

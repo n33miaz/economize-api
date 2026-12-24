@@ -97,11 +97,14 @@ public class XlsxParser implements StatementParserStrategy {
                 return out;
             }
             int dateCol = pick(header, "data", "date");
-            int descCol = pick(header, "descrição", "descricao", "description", "histórico", "historico");
+            int descCol = pick(header, "descrição", "descricao", "description", "histórico", "historico",
+                    "title");
             int amountCol = pick(header, "valor", "amount");
             if (dateCol < 0 || amountCol < 0) {
                 throw new IllegalArgumentException("XLSX precisa ter colunas Data e Valor");
             }
+            boolean card = CsvParser.isCardStatement(header.entrySet().stream()
+                    .sorted(Map.Entry.comparingByValue()).map(Map.Entry::getKey).toList());
             Map<String, Integer> occurrences = new HashMap<>();
             for (int i = sheet.getFirstRowNum() + 1; i <= sheet.getLastRowNum(); i++) {
                 Row row = sheet.getRow(i);
@@ -109,12 +112,15 @@ public class XlsxParser implements StatementParserStrategy {
                 // sem data não é lançamento (rodapé, total): o valor nem é lido
                 OffsetDateTime date = readDate(row.getCell(dateCol));
                 if (date == null) continue;
-                BigDecimal value = readNumber(row.getCell(amountCol), i + 1);
-                if (value == null) continue;
+                BigDecimal written = readNumber(row.getCell(amountCol), i + 1);
+                if (written == null) continue;
+                BigDecimal value = card ? written.negate() : written;
                 String desc = descCol >= 0 ? readString(row.getCell(descCol)) : "";
                 if (desc == null) desc = "";
+                // Na fatura o id segue o de quando o sinal e o título não eram
+                // lidos: a planilha já importada é reconhecida, e não duplica
                 out.add(ParsedTransaction.builder()
-                        .externalId(TxtParser.rowId("XLSX", date, value, desc, occurrences))
+                        .externalId(TxtParser.rowId("XLSX", date, written, card ? "" : desc, occurrences))
                         .type(value.signum() >= 0 ? "CREDIT" : "DEBIT")
                         .amount(value)
                         .description(desc)

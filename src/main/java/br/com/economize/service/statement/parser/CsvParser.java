@@ -61,6 +61,11 @@ public class CsvParser implements StatementParserStrategy {
             List.of("date", "title", "amount"),
             List.of("date", "category", "title", "amount"));
 
+    /** Vale para CSV e XLSX; os nomes vêm em minúsculas, na ordem do arquivo. */
+    static boolean isCardStatement(List<String> names) {
+        return CARD_HEADERS.contains(names);
+    }
+
     private final StatementImportProperties limits;
 
     /** Usado pelos testes que montam o parser à mão; o Spring injeta o outro. */
@@ -234,10 +239,9 @@ public class CsvParser implements StatementParserStrategy {
         if (descricaoIdx >= 0) descIdxs.add(descricaoIdx);
 
         return new HeaderInfo(lineIndex, delimiter, dateIdx, amountIdx, idIdx, descIdxs,
-                CARD_HEADERS.contains(names) && delimiter == ',');
+                isCardStatement(names) && delimiter == ',');
     }
 
-    /** Vazio quando a linha não é CSV válido: preâmbulo com aspas soltas, por exemplo. */
     private List<String> headerNames(String line, char delimiter) {
         try (CSVParser parser = new CSVParser(new StringReader(line), format(delimiter))) {
             return parser.stream().findFirst().stream()
@@ -245,8 +249,20 @@ public class CsvParser implements StatementParserStrategy {
                     .map(this::normalizeHeader)
                     .toList();
         } catch (IOException | UncheckedIOException e) {
-            return List.of();
+            return looseHeaderNames(line, delimiter);
         }
+    }
+
+    /**
+     * Aspas soltas numa coluna não escondem as outras: a célula com aspas
+     * fechadas é lida inteira, para o delimitador dentro dela não deslocar as
+     * colunas, e a de aspas soltas vai só até o delimitador.
+     */
+    private List<String> looseHeaderNames(String line, char delimiter) {
+        return Pattern.compile("(?:^|D)(?:\\s*\"([^\"]*)\"\\s*(?=D|$)|([^D]*))".replace('D', delimiter))
+                .matcher(line).results()
+                .map(cell -> normalizeHeader(cell.group(1) != null ? cell.group(1) : cell.group(2)))
+                .toList();
     }
 
     private String normalizeHeader(String raw) {

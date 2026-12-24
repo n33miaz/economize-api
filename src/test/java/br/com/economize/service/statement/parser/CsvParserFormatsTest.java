@@ -145,6 +145,20 @@ class CsvParserFormatsTest {
                 """)).hasSize(1);
     }
 
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', quoteCharacter = '\'', value = {
+            "Data;Valor;Descricao;\"Saldo             | 01/05/2026;-5,00;X;1",
+            "Data;\"Saldo;Valor;Descricao             | 01/05/2026;1;-5,00;X",
+            "\"Data\";\"Saldo; dia\";\"Valor\";\"Descricao\";\"Obs | 01/05/2026;1;-5,00;X;2"
+    })
+    @DisplayName("Aspas soltas numa coluna do cabeçalho não recusam o arquivo nem trocam as colunas")
+    void aspasSoltasNoCabecalho(String cabecalho, String linha) {
+        assertThat(ler(cabecalho + "\n" + linha + "\n")).singleElement().satisfies(tx -> {
+            assertThat(tx.getAmount()).isEqualByComparingTo("-5.00");
+            assertThat(tx.getDescription()).isEqualTo("X");
+        });
+    }
+
     // ------------------------------------------------- a fatura do cartão
 
     @ParameterizedTest(name = "{0}")

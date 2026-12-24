@@ -63,9 +63,10 @@ public class TxtParser implements StatementParserStrategy {
         List<ParsedTransaction> result = new ArrayList<>();
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
             String line;
+            long lineNumber = 0;
             Map<String, Integer> occurrences = new HashMap<>();
             while ((line = reader.readLine()) != null) {
-                ParsedTransaction tx = parseLine(line, occurrences);
+                ParsedTransaction tx = parseLine(line, ++lineNumber, occurrences);
                 if (tx != null) result.add(tx);
             }
         } catch (IOException e) {
@@ -74,23 +75,18 @@ public class TxtParser implements StatementParserStrategy {
         return result;
     }
 
-    private ParsedTransaction parseLine(String line, Map<String, Integer> occurrences) {
+    private ParsedTransaction parseLine(String line, long lineNumber, Map<String, Integer> occurrences) {
         Matcher matcher = primeiraOcorrencia(line);
         if (matcher == null) return null;
         String date = matcher.group(1);
         String desc = matcher.group(2) != null ? matcher.group(2).trim() : matcher.group(3).trim();
-        String rawValue = matcher.group(4).replace(" ", "");
-        // tabulação separa colunas: o que vem dos dois lados não é um número só
-        if (rawValue.chars().anyMatch(Character::isWhitespace)) return null;
-        // no TXT o ponto só chega aqui como milhar: o padrão exige vírgula nos centavos
-        BigDecimal value = AmountReader.parse(rawValue.replace(".", ""));
-        if (value == null) return null;
         OffsetDateTime parsedDate;
         try {
             parsedDate = LocalDate.parse(date, DATE).atStartOfDay().atOffset(ZoneOffset.UTC);
         } catch (Exception e) {
             return null;
         }
+        BigDecimal value = readAmount(matcher.group(4), lineNumber);
         return ParsedTransaction.builder()
                 .externalId(rowId("TXT", parsedDate, value, desc, occurrences))
                 .type(value.signum() >= 0 ? "CREDIT" : "DEBIT")
@@ -98,6 +94,17 @@ public class TxtParser implements StatementParserStrategy {
                 .description(desc)
                 .date(parsedDate)
                 .build();
+    }
+
+    /** Valor ilegível recusa o arquivo, como no CSV e no XLSX: a linha não some calada. */
+    private static BigDecimal readAmount(String raw, long lineNumber) {
+        String number = raw.replaceFirst("R\\$\\s", "").replace(" ", "");
+        // tabulação separa colunas: fora do "R$", o que vem dos dois lados não é um número só
+        boolean columns = number.chars().anyMatch(Character::isWhitespace);
+        // no TXT o ponto só chega aqui como milhar: o padrão exige vírgula nos centavos
+        BigDecimal value = columns ? null : AmountReader.parse(number.replace(".", ""));
+        if (value == null) throw AmountReader.unreadable(raw, lineNumber);
+        return value;
     }
 
     /**
