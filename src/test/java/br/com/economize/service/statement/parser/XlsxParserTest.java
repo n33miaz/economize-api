@@ -174,6 +174,55 @@ class XlsxParserTest {
     }
 
     @Test
+    @DisplayName("Fatura em planilha com célula vazia formatada nas pontas do cabeçalho ainda é fatura")
+    void faturaComCelulaVaziaNasPontas() throws IOException {
+        assertThat(parser.parse(planilha(
+                new String[] { "date", "title", "amount", "" },
+                new Object[][] { { "2026-03-05", "CAFE", 8 } }))).singleElement()
+                .extracting(ParsedTransaction::getType).isEqualTo("DEBIT");
+        assertThat(parser.parse(planilha(
+                new String[] { " ", "date", "title", "amount", "", "" },
+                new Object[][] { { null, "2026-03-05", "CAFE", 8 } }))).singleElement()
+                .extracting(ParsedTransaction::getType).isEqualTo("DEBIT");
+    }
+
+    @Test
+    @DisplayName("Célula vazia no meio do cabeçalho não é fatura, nem com outra no fim")
+    void celulaVaziaNoMeioNaoEFatura() throws IOException {
+        assertThat(parser.parse(planilha(
+                new String[] { "date", "", "title", "amount", "" },
+                new Object[][] { { "2026-03-05", "x", "CAFE", -8 } }))).singleElement()
+                .extracting(ParsedTransaction::getType).isEqualTo("DEBIT");
+    }
+
+    @Test
+    @DisplayName("Data calculada por fórmula é lida: a linha não some")
+    void dataDeFormula() throws IOException {
+        try (XSSFWorkbook wb = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            Sheet sheet = wb.createSheet("Extrato");
+            Row header = sheet.createRow(0);
+            header.createCell(0).setCellValue("Data");
+            header.createCell(1).setCellValue("Valor");
+            CellStyle estiloData = wb.createCellStyle();
+            estiloData.setDataFormat(wb.getCreationHelper().createDataFormat().getFormat("dd/mm/yyyy"));
+            String[] formulas = { "DATE(2026,3,5)", "\"05/03/\"&\"2026\"" };
+            for (int i = 0; i < formulas.length; i++) {
+                Row row = sheet.createRow(i + 1);
+                Cell data = row.createCell(0);
+                data.setCellFormula(formulas[i]);
+                data.setCellStyle(estiloData);
+                row.createCell(1).setCellValue(-8);
+            }
+            wb.getCreationHelper().createFormulaEvaluator().evaluateAll();
+            wb.write(out);
+
+            assertThat(parser.parse(new ByteArrayInputStream(out.toByteArray())))
+                    .extracting(tx -> tx.getDate().toLocalDate())
+                    .containsExactly(LocalDate.of(2026, 3, 5), LocalDate.of(2026, 3, 5));
+        }
+    }
+
+    @Test
     @DisplayName("Fatura em planilha: o id é o de quando o sinal e o título não eram lidos")
     void idDaFaturaNaoMuda() throws IOException {
         assertThat(parser.parse(planilha(

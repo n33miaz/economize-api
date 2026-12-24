@@ -5,6 +5,8 @@ import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -16,6 +18,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * O relatório de liberações do Mercado Pago (settlement_v2) entrando pelo
@@ -150,11 +153,62 @@ class MercadoPagoSettlementLayoutTest {
                 {"", "Pix", "Pagamento aprovado", "5.00", "2026-08-08T12:24:32.000-03:00", "0.00",
                         "2026-08-08T12:24:32.000-03:00", "5.00", "0.00", "", "", ""},
                 {"999", "Pix", "Pagamento aprovado", "", "2026-08-08T12:24:32.000-03:00", "0.00",
-                        "2026-08-08T12:24:32.000-03:00", "abc", "0.00", "", "", ""}};
+                        "2026-08-08T12:24:32.000-03:00", "", "0.00", "", "", ""}};
 
         List<ParsedTransaction> txs = parser.parse(planilha(CABECALHO, linhas));
 
         assertThat(txs).hasSize(1);
+    }
+
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource(delimiter = '|', value = {
+            "1.234,56     | 1234.56",
+            "-1.234,56    | -1234.56",
+            "R$ -1.234,56 | -1234.56",
+            "325.41       | 325.41",
+            "10,5         | 10.5"
+    })
+    @DisplayName("valor em texto é lido como nos outros formatos")
+    void valorEmTexto(String escrito, String esperado) throws IOException {
+        assertThat(parser.parse(planilha(CABECALHO, linhaCom(7, escrito)))).singleElement()
+                .satisfies(tx -> assertThat(tx.getAmount()).isEqualByComparingTo(esperado));
+    }
+
+    @ParameterizedTest(name = "coluna {0}: {1}")
+    @CsvSource({"7, abc", "6, ontem"})
+    @DisplayName("valor ou data preenchidos e ilegíveis recusam o arquivo e dizem a linha")
+    void preenchidoEIlegivelRecusa(int coluna, String escrito) throws IOException {
+        InputStream arquivo = planilha(CABECALHO, linhaCom(coluna, escrito));
+
+        assertThatThrownBy(() -> parser.parse(arquivo))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Linha 2")
+                .hasMessageContaining(escrito);
+    }
+
+    @Test
+    @DisplayName("valor e id calculados por fórmula entram")
+    void formula() throws IOException {
+        try (XSSFWorkbook wb = new XSSFWorkbook(planilha(CABECALHO, linhaCom(7, "")));
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            Row row = wb.getSheetAt(0).getRow(1);
+            row.getCell(0).setCellFormula("\"1000\"&\"0009\"");
+            row.getCell(7).setCellFormula("-5*2.5");
+            wb.getCreationHelper().createFormulaEvaluator().evaluateAll();
+            wb.write(out);
+
+            assertThat(parser.parse(new ByteArrayInputStream(out.toByteArray()))).singleElement()
+                    .satisfies(tx -> {
+                        assertThat(tx.getAmount()).isEqualByComparingTo("-12.5");
+                        assertThat(tx.getExternalId()).isEqualTo("MP-10000009");
+                    });
+        }
+    }
+
+    private static String[][] linhaCom(int coluna, String escrito) {
+        String[] linha = LINHAS[0].clone();
+        linha[coluna] = escrito;
+        return new String[][] {linha};
     }
 
     @Test

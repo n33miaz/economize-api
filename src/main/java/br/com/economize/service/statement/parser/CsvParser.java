@@ -25,6 +25,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -61,9 +62,17 @@ public class CsvParser implements StatementParserStrategy {
             List.of("date", "title", "amount"),
             List.of("date", "category", "title", "amount"));
 
-    /** Vale para CSV e XLSX; os nomes vêm em minúsculas, na ordem do arquivo. */
+    /**
+     * Vale para CSV e XLSX; os nomes vêm em minúsculas, na ordem do arquivo.
+     * Célula vazia nas pontas não conta: é o delimitador que sobra no fim da
+     * linha, ou a célula só formatada da planilha.
+     */
     static boolean isCardStatement(List<String> names) {
-        return CARD_HEADERS.contains(names);
+        int from = 0;
+        int to = names.size();
+        while (from < to && names.get(from).isBlank()) from++;
+        while (to > from && names.get(to - 1).isBlank()) to--;
+        return CARD_HEADERS.contains(names.subList(from, to));
     }
 
     private final StatementImportProperties limits;
@@ -112,7 +121,20 @@ public class CsvParser implements StatementParserStrategy {
         Map<String, Integer> occurrences = new HashMap<>();
 
         try (CSVParser parser = new CSVParser(new StringReader(body), format(header.delimiter))) {
-            for (CSVRecord rec : parser) {
+            Iterator<CSVRecord> records = parser.iterator();
+            while (true) {
+                // onde o próximo registro começa: é a linha da aspa solta, e não
+                // aquela em que o leitor desistiu de achar o par dela
+                int firstLine = header.lineIndex + 1 + (int) parser.getCurrentLineNumber();
+                while (firstLine < lines.size() && lines.get(firstLine).isEmpty()) firstLine++;
+                CSVRecord rec;
+                try {
+                    if (!records.hasNext()) break;
+                    rec = records.next();
+                } catch (UncheckedIOException e) {
+                    throw strayQuote(firstLine + 1);
+                }
+                if (swallowsRow(rec, header)) throw strayQuote(firstLine + 1);
                 ParsedTransaction tx = mapRow(rec, header, occurrences,
                         header.lineIndex + 1 + parser.getCurrentLineNumber());
                 if (tx != null) result.add(tx);
@@ -121,6 +143,29 @@ public class CsvParser implements StatementParserStrategy {
             throw new IllegalStateException("Falha ao ler CSV", e);
         }
         return result;
+    }
+
+    /**
+     * Uma aspa solta pode achar par numa linha de baixo, e os lançamentos entre
+     * as duas viram texto da descrição. Quebra de linha dentro de aspas é aceita;
+     * outra linha com data no lugar da data, não.
+     */
+    private boolean swallowsRow(CSVRecord rec, HeaderInfo header) {
+        for (String cell : rec) {
+            if (cell.indexOf('\n') < 0) continue;
+            for (String line : cell.lines().skip(1).toList()) {
+                String[] cells = line.split(Pattern.quote(String.valueOf(header.delimiter)), header.dateIdx + 2);
+                // a data sozinha na linha é texto; com outra célula ao lado, é lançamento
+                if (cells.length > Math.max(header.dateIdx, 1)
+                        && parseDate(cells[header.dateIdx].trim()) != null) return true;
+            }
+        }
+        return false;
+    }
+
+    private static IllegalArgumentException strayQuote(long lineNumber) {
+        return new IllegalArgumentException("Linha " + lineNumber + ": há aspas sem par. "
+                + "Nada foi importado; corrija as aspas e envie o arquivo de novo.");
     }
 
     /** O mesmo leitor para o cabeçalho e para as linhas. */
@@ -256,13 +301,38 @@ public class CsvParser implements StatementParserStrategy {
     /**
      * Aspas soltas numa coluna não escondem as outras: a célula com aspas
      * fechadas é lida inteira, para o delimitador dentro dela não deslocar as
-     * colunas, e a de aspas soltas vai só até o delimitador.
+     * colunas, e a de aspas soltas vai só até o delimitador. Toda célula termina
+     * no seu próprio delimitador, inclusive a vazia.
      */
     private List<String> looseHeaderNames(String line, char delimiter) {
-        return Pattern.compile("(?:^|D)(?:\\s*\"([^\"]*)\"\\s*(?=D|$)|([^D]*))".replace('D', delimiter))
-                .matcher(line).results()
-                .map(cell -> normalizeHeader(cell.group(1) != null ? cell.group(1) : cell.group(2)))
-                .toList();
+        List<String> names = new ArrayList<>();
+        int start = 0;
+        while (true) {
+            int first = skipSpaces(line, start, delimiter);
+            int close = first < line.length() && line.charAt(first) == '"' ? closingQuote(line, first) : -1;
+            int end = close < 0 ? -1 : skipSpaces(line, close + 1, delimiter);
+            boolean quoted = end >= 0 && (end == line.length() || line.charAt(end) == delimiter);
+            if (!quoted) {
+                end = line.indexOf(delimiter, start);
+                if (end < 0) end = line.length();
+            }
+            names.add(normalizeHeader(quoted ? line.substring(first + 1, close) : line.substring(start, end)));
+            if (end == line.length()) return names;
+            start = end + 1;
+        }
+    }
+
+    private static int skipSpaces(String line, int from, char delimiter) {
+        int i = from;
+        while (i < line.length() && line.charAt(i) != delimiter && Character.isWhitespace(line.charAt(i))) i++;
+        return i;
+    }
+
+    /** Aspas dobradas dentro da célula são texto; -1 quando a célula não fecha. */
+    private static int closingQuote(String line, int open) {
+        int i = line.indexOf('"', open + 1);
+        while (i >= 0 && i + 1 < line.length() && line.charAt(i + 1) == '"') i = line.indexOf('"', i + 2);
+        return i;
     }
 
     private String normalizeHeader(String raw) {

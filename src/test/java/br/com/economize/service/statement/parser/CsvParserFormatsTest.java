@@ -159,23 +159,95 @@ class CsvParserFormatsTest {
         });
     }
 
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', quoteCharacter = '\'', value = {
+            ";\"Lancado;Data;Saldo;Valor;Descricao         | ;x;01/05/2026;900,00;-5,00;MERCADO",
+            ";\"Obs;Data;Valor;Descricao                   | ;x;01/05/2026;-5,00;MERCADO",
+            "Data;;\"Obs;Valor;Descricao                   | 01/05/2026;;x;-5,00;MERCADO",
+            "Data;Valor;Descricao;\"Obs;                   | 01/05/2026;-5,00;MERCADO;x;",
+            ";\"Saldo; dia\";\"Obs;Data;Valor;Descricao    | ;1;x;01/05/2026;-5,00;MERCADO",
+            "\"Saldo \"\"; dia\";\"Obs;Data;Valor;Descricao | 1;x;01/05/2026;-5,00;MERCADO"
+    })
+    @DisplayName("Célula vazia no cabeçalho com aspas soltas conta como coluna")
+    void celulaVaziaNoCabecalhoComAspasSoltas(String cabecalho, String linha) {
+        assertThat(ler(cabecalho + "\n" + linha + "\n")).singleElement().satisfies(tx -> {
+            assertThat(tx.getAmount()).isEqualByComparingTo("-5.00");
+            assertThat(tx.getDescription()).isEqualTo("MERCADO");
+        });
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {";;;;", ";;;;\"", "\";;;;"})
+    @DisplayName("Linha só de delimitadores não é cabeçalho")
+    void soDelimitadoresNaoECabecalho(String linha) {
+        assertThat(ler(linha + "\nData;Descrição;Valor\n01/05/2026;MERCADO;-45,90\n")).hasSize(1);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "01/05/2026;\"MERCADO;-5,00",
+            "01/05/2026;\"MERCADO;-5,00\n02/05/2026;PADARIA;-3,00",
+            "01/05/2026;\"MERCADO\" X;-5,00",
+            // a segunda aspa solta fecha a primeira: a linha do meio sumiria
+            "01/05/2026;\"MERCADO;-5,00\n02/05/2026;PADARIA\";-3,00"})
+    @DisplayName("Aspas soltas numa linha recusam o arquivo e dizem a linha")
+    void aspasSoltasNaLinhaRecusamOArquivo(String linhas) {
+        assertThatThrownBy(() -> ler("Extrato\n\nData;Descricao;Valor\n30/04/2026;BOA;1,00\n\n" + linhas + "\n"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Linha 6")
+                .hasMessageContaining("aspas");
+    }
+
+    @Test
+    @DisplayName("Aspas soltas que engolem uma linha são vistas também com a data na última coluna")
+    void aspasSoltasComADataNoFim() {
+        assertThatThrownBy(() -> ler("""
+                Valor;Descricao;Obs;Data
+                -5,00;MERCADO;"x;01/05/2026
+                -3,00;PADARIA;y;02/05/2026
+                -2,00;CAFE;z";03/05/2026
+                """))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Linha 2");
+    }
+
+    @Test
+    @DisplayName("Descrição entre aspas com quebra de linha continua uma linha só")
+    void descricaoComQuebraDeLinha() {
+        assertThat(ler("Data;Descricao;Valor\n01/05/2026;\"PIX;\n02/05/2026\";-5,00\n")).singleElement()
+                .extracting(ParsedTransaction::getDescription).isEqualTo("PIX;\n02/05/2026");
+    }
+
+    @Test
+    @DisplayName("Sinal depois do número é lido como sinal")
+    void sinalDepoisDoNumero() {
+        assertThat(ler("Data;Valor\n01/05/2026;1.234,56-\n")).singleElement()
+                .satisfies(tx -> assertThat(tx.getAmount()).isEqualByComparingTo("-1234.56"));
+    }
+
     // ------------------------------------------------- a fatura do cartão
 
     @ParameterizedTest(name = "{0}")
     @CsvSource(delimiter = '|', value = {
             "date,title,amount            | ''",
             "date,category,title,amount   | outros,",
-            "\"date\",\"title\",\"amount\"  | ''"
+            "\"date\",\"title\",\"amount\"  | ''",
+            "date,title,amount,           | ''",
+            "date,title,amount, ,         | ''",
+            "',date,title,amount'         | ','"
     })
     @DisplayName("Fatura de cartão: compra sai, estorno e pagamento entram")
     void faturaDeCartao(String cabecalho, String categoria) {
+        // a célula vazia do começo vem antes da data; a categoria, depois
+        String antes = cabecalho.startsWith(",") ? "," : "";
+        if (!antes.isEmpty()) categoria = "";
         List<ParsedTransaction> lidas = ler(cabecalho + """
 
                 2026-05-01,%1$sLOJA EXEMPLO,"1.234,56"
                 2026-05-02,%1$sCAFE,12.34
                 2026-05-03,%1$sEstorno LOJA EXEMPLO,-20.00
                 2026-05-04,%1$sPagamento recebido,"- 1.500,00"
-                """.formatted(categoria));
+                """.formatted(categoria).replace("\n2026", "\n" + antes + "2026"));
 
         assertThat(lidas).extracting(tx -> tx.getAmount().toPlainString())
                 .containsExactly("-1234.56", "-12.34", "20.00", "1500.00");
@@ -192,6 +264,13 @@ class CsvParserFormatsTest {
         String csv = cabecalho + "\n" + (cabecalho.contains(";") ? linha.replace(',', ';') : linha) + "\n";
 
         assertThat(ler(csv)).singleElement()
+                .extracting(ParsedTransaction::getType).isEqualTo("DEBIT");
+    }
+
+    @Test
+    @DisplayName("Célula vazia no meio do cabeçalho não é fatura")
+    void celulaVaziaNoMeioNaoEFatura() {
+        assertThat(ler("date,,title,amount\n2026-05-01,,X,-45.90\n")).singleElement()
                 .extracting(ParsedTransaction::getType).isEqualTo("DEBIT");
     }
 

@@ -91,7 +91,7 @@ public class XlsxParser implements StatementParserStrategy {
                 for (int i = sheet.getFirstRowNum() + 1; i <= sheet.getLastRowNum(); i++) {
                     Row row = sheet.getRow(i);
                     if (row == null) continue;
-                    ParsedTransaction tx = mercadoPago.map(row);
+                    ParsedTransaction tx = mercadoPago.map(row, i + 1);
                     if (tx != null) out.add(tx);
                 }
                 return out;
@@ -103,8 +103,7 @@ public class XlsxParser implements StatementParserStrategy {
             if (dateCol < 0 || amountCol < 0) {
                 throw new IllegalArgumentException("XLSX precisa ter colunas Data e Valor");
             }
-            boolean card = CsvParser.isCardStatement(header.entrySet().stream()
-                    .sorted(Map.Entry.comparingByValue()).map(Map.Entry::getKey).toList());
+            boolean card = CsvParser.isCardStatement(headerNames(sheet.getRow(sheet.getFirstRowNum())));
             Map<String, Integer> occurrences = new HashMap<>();
             for (int i = sheet.getFirstRowNum() + 1; i <= sheet.getLastRowNum(); i++) {
                 Row row = sheet.getRow(i);
@@ -191,9 +190,20 @@ public class XlsxParser implements StatementParserStrategy {
         for (int i = 0; i < row.getLastCellNum(); i++) {
             Cell cell = row.getCell(i);
             if (cell == null) continue;
-            map.put(cell.getStringCellValue().toLowerCase().trim(), i);
+            map.put(headerName(cell), i);
         }
         return map;
+    }
+
+    /** Todos os nomes na ordem; no mapa as células vazias se juntam numa só. */
+    private static List<String> headerNames(Row row) {
+        List<String> names = new ArrayList<>();
+        for (Cell cell : row) names.add(headerName(cell));
+        return names;
+    }
+
+    private static String headerName(Cell cell) {
+        return cell.getStringCellValue().toLowerCase().trim();
     }
 
     private int pick(Map<String, Integer> header, String... keys) {
@@ -212,14 +222,15 @@ public class XlsxParser implements StatementParserStrategy {
 
     private OffsetDateTime readDate(Cell cell) {
         if (cell == null) return null;
-        if (cell.getCellType() == org.apache.poi.ss.usermodel.CellType.NUMERIC
+        CellType type = contentType(cell);
+        if (type == CellType.NUMERIC
                 && DateUtil.isCellDateFormatted(cell)) {
             // getDateCellValue() interpreta o serial do Excel no fuso da JVM: num
             // container fora de UTC o dia 01 viraria o último dia do mês anterior
             // e a transação cairia no mês errado da análise
             return cell.getLocalDateTimeCellValue().toLocalDate().atStartOfDay().atOffset(ZoneOffset.UTC);
         }
-        if (cell.getCellType() == org.apache.poi.ss.usermodel.CellType.STRING) {
+        if (type == CellType.STRING) {
             String raw = cell.getStringCellValue().trim();
             for (DateTimeFormatter format : TEXT_DATE_FORMATS) {
                 try {
@@ -232,11 +243,15 @@ public class XlsxParser implements StatementParserStrategy {
         return null;
     }
 
+    /** O tipo do que a célula mostra: na fórmula, o do resultado salvo. */
+    static CellType contentType(Cell cell) {
+        return cell.getCellType() == CellType.FORMULA ? cell.getCachedFormulaResultType() : cell.getCellType();
+    }
+
     /** Nulo só quando a célula está vazia; preenchida e ilegível recusa o arquivo. */
-    private BigDecimal readNumber(Cell cell, int lineNumber) {
+    static BigDecimal readNumber(Cell cell, int lineNumber) {
         if (cell == null) return null;
-        CellType type = cell.getCellType() == CellType.FORMULA
-                ? cell.getCachedFormulaResultType() : cell.getCellType();
+        CellType type = contentType(cell);
         // Fórmula salva sem o resultado: o POI responderia zero
         if (cell instanceof XSSFCell xssf && cell.getCellType() == CellType.FORMULA && xssf.getRawValue() == null) {
             throw AmountReader.unreadable(cell.toString(), lineNumber);

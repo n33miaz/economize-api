@@ -102,11 +102,13 @@ final class MercadoPagoSettlementLayout {
         return new MercadoPagoSettlementLayout(id, tipo, meio, canal, valor, data);
     }
 
-    ParsedTransaction map(Row row) {
+    /** Sem id não é lançamento (rodapé, total): o valor nem é lido. */
+    ParsedTransaction map(Row row, int lineNumber) {
         String id = text(row.getCell(idCol));
-        BigDecimal amount = number(row.getCell(valorCol));
-        OffsetDateTime date = date(row.getCell(dataCol));
-        if (id == null || id.isBlank() || amount == null || date == null) return null;
+        if (id == null || id.isBlank()) return null;
+        BigDecimal amount = XlsxParser.readNumber(row.getCell(valorCol), lineNumber);
+        OffsetDateTime date = date(row.getCell(dataCol), lineNumber);
+        if (amount == null || date == null) return null;
 
         List<String> parts = new ArrayList<>();
         String tipo = text(row.getCell(tipoCol));
@@ -149,10 +151,12 @@ final class MercadoPagoSettlementLayout {
      * já é dia seguinte em UTC, e a transação cairia no mês errado da análise.
      * Depois de escolhido o dia, ele entra à meia-noite UTC como nos outros
      * leitores, para a chave do ledger de reconciliação ser a mesma.
+     *
+     * @return nulo só quando a célula está vazia; preenchida e ilegível recusa o arquivo
      */
-    private static OffsetDateTime date(Cell cell) {
+    private static OffsetDateTime date(Cell cell, int lineNumber) {
         if (cell == null) return null;
-        if (cell.getCellType() == CellType.NUMERIC && DateUtil.isCellDateFormatted(cell)) {
+        if (XlsxParser.contentType(cell) == CellType.NUMERIC && DateUtil.isCellDateFormatted(cell)) {
             return cell.getLocalDateTimeCellValue().toLocalDate().atStartOfDay().atOffset(ZoneOffset.UTC);
         }
         String raw = text(cell);
@@ -172,26 +176,13 @@ final class MercadoPagoSettlementLayout {
         try {
             return LocalDate.parse(raw, TEXT_DATE).atStartOfDay().atOffset(ZoneOffset.UTC);
         } catch (Exception e) {
-            return null;
-        }
-    }
-
-    private static BigDecimal number(Cell cell) {
-        if (cell == null) return null;
-        if (cell.getCellType() == CellType.NUMERIC) return BigDecimal.valueOf(cell.getNumericCellValue());
-        String raw = text(cell);
-        if (raw == null || raw.isBlank()) return null;
-        try {
-            // o export usa ponto decimal ("325.41"); vírgula fica coberta por precaução
-            return new BigDecimal(raw.trim().replace(",", "."));
-        } catch (Exception e) {
-            return null;
+            throw AmountReader.unreadable("a data", raw, lineNumber);
         }
     }
 
     private static String text(Cell cell) {
         if (cell == null) return null;
-        return switch (cell.getCellType()) {
+        return switch (XlsxParser.contentType(cell)) {
             case STRING -> cell.getStringCellValue();
             case NUMERIC -> {
                 double v = cell.getNumericCellValue();
