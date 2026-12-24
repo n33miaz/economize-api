@@ -1,5 +1,9 @@
 package br.com.economize.service;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import br.com.economize.controller.AuthController;
 import br.com.economize.model.PasswordResetToken;
 import br.com.economize.model.User;
@@ -14,6 +18,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.transaction.TransactionDefinition;
@@ -21,9 +26,13 @@ import org.springframework.transaction.TransactionSystemException;
 import org.springframework.transaction.support.AbstractPlatformTransactionManager;
 import org.springframework.transaction.support.DefaultTransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
+import reactor.core.scheduler.Scheduler;
+import reactor.core.scheduler.Schedulers;
 
 import java.time.Duration;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -34,10 +43,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -66,6 +77,9 @@ class PasswordServiceTest {
     @Mock
     private SessionVersionService sessionVersions;
 
+    /** Commit e rollback na ordem em que aconteceram; o commit pode falhar. */
+    private final FakeTransactions transactions = new FakeTransactions();
+
     private PasswordService service;
 
     private final User user = User.builder()
@@ -73,8 +87,12 @@ class PasswordServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new PasswordService(userRepository, tokenRepository, passwordEncoder, emailSender, sessionVersions,
-                RESET_URL_BASE, INTERVAL, () -> now.get());
+        service = serviceOn(Schedulers.immediate());
+    }
+
+    private PasswordService serviceOn(Scheduler recoveries) {
+        return new PasswordService(userRepository, tokenRepository, passwordEncoder, emailSender, sessionVersions,
+                transactions, RESET_URL_BASE, INTERVAL, () -> now.get(), recoveries);
     }
 
     @Test
@@ -194,54 +212,131 @@ class PasswordServiceTest {
     }
 
     @Test
-    @DisplayName("forgot-password: transação desfeita devolve o intervalo")
+    @DisplayName("forgot-password: transação desfeita não envia nada e devolve o intervalo")
     void forgotPasswordGivesTheIntervalBackOnRollback() {
         when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.of(user));
-        TransactionTemplate tx = new TransactionTemplate(new FakeTransactions(false));
+        when(tokenRepository.save(any())).thenThrow(new IllegalStateException("banco fora do ar"))
+                .thenAnswer(inv -> inv.getArgument(0));
 
-        tx.executeWithoutResult(status -> {
-            service.forgotPassword(EMAIL);
-            status.setRollbackOnly();
-        });
-        // o link da primeira mensagem não foi gravado: a pessoa pode pedir outro
-        tx.executeWithoutResult(status -> service.forgotPassword(EMAIL));
+        service.forgotPassword(EMAIL);
+        verify(emailSender, never()).sendPasswordResetEmail(anyString(), anyString());
 
-        verify(emailSender, times(2)).sendPasswordResetEmail(eq(EMAIL), anyString());
+        service.forgotPassword(EMAIL);
+        verify(emailSender, times(1)).sendPasswordResetEmail(eq(EMAIL), anyString());
     }
 
     @Test
-    @DisplayName("forgot-password: commit que falhou devolve o intervalo")
+    @DisplayName("forgot-password: commit que falhou não envia nada e devolve o intervalo")
     void forgotPasswordGivesTheIntervalBackWhenTheCommitFails() {
         when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.of(user));
 
-        assertThatThrownBy(() -> new TransactionTemplate(new FakeTransactions(true))
-                .executeWithoutResult(status -> service.forgotPassword(EMAIL)))
-                .isInstanceOf(TransactionSystemException.class);
+        transactions.failOnCommit = true;
         service.forgotPassword(EMAIL);
+        verify(emailSender, never()).sendPasswordResetEmail(anyString(), anyString());
 
-        verify(emailSender, times(2)).sendPasswordResetEmail(eq(EMAIL), anyString());
+        transactions.failOnCommit = false;
+        service.forgotPassword(EMAIL);
+        verify(emailSender, times(1)).sendPasswordResetEmail(eq(EMAIL), anyString());
     }
 
     @Test
-    @DisplayName("forgot-password: transação confirmada mantém o intervalo")
-    void forgotPasswordKeepsTheIntervalAfterCommit() {
+    @DisplayName("forgot-password: a mensagem sai depois do commit do token")
+    void forgotPasswordSendsAfterTheCommit() {
         when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.of(user));
-        TransactionTemplate tx = new TransactionTemplate(new FakeTransactions(false));
+        doAnswer(inv -> transactions.events.add("mensagem"))
+                .when(emailSender).sendPasswordResetEmail(anyString(), anyString());
 
-        tx.executeWithoutResult(status -> service.forgotPassword(EMAIL));
-        tx.executeWithoutResult(status -> service.forgotPassword(EMAIL));
+        service.forgotPassword(EMAIL);
+
+        assertThat(transactions.events).containsExactly("commit", "mensagem");
+    }
+
+    @Test
+    @DisplayName("forgot-password: o pedido só agenda, com ou sem conta")
+    void forgotPasswordDoesTheSameWorkInTheRequestForEveryAddress() {
+        List<Runnable> scheduled = new ArrayList<>();
+        service = serviceOn(Schedulers.fromExecutor(scheduled::add));
+
+        service.forgotPassword(EMAIL);
+        service.forgotPassword("nao-existe@economize.dev");
+
+        assertThat(scheduled).hasSize(2);
+        assertThat(transactions.events).isEmpty();
+        verifyNoInteractions(userRepository, tokenRepository, emailSender);
+
+        when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.of(user));
+        scheduled.forEach(Runnable::run);
 
         verify(emailSender, times(1)).sendPasswordResetEmail(eq(EMAIL), anyString());
     }
 
-    /** O ciclo de transação do Spring de verdade, sem banco; o commit pode falhar. */
+    @Test
+    @DisplayName("forgot-password: falha no envio vai para o log sem o e-mail")
+    void forgotPasswordLogsAFailedDeliveryWithoutTheAddress() {
+        when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.of(user));
+        doThrow(new IllegalStateException("recusado: " + EMAIL))
+                .when(emailSender).sendPasswordResetEmail(anyString(), anyString());
+        Logger logger = (Logger) LoggerFactory.getLogger(PasswordService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            service.forgotPassword(EMAIL);
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        assertThat(appender.list).filteredOn(event -> event.getLevel() == Level.ERROR).hasSize(1);
+        assertThat(appender.list).allSatisfy(event -> {
+            assertThat(event.getFormattedMessage()).doesNotContain(EMAIL);
+            // a exceção do servidor de e-mail repete o destinatário na mensagem
+            assertThat(event.getThrowableProxy()).isNull();
+        });
+    }
+
+    @Test
+    @DisplayName("reset-password: senha redefinida libera um novo link dentro do intervalo")
+    void resetPasswordReleasesTheInterval() {
+        when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.of(user));
+        service.forgotPassword(EMAIL);
+        when(tokenRepository.findByTokenHash(anyString())).thenReturn(Optional.of(validToken()));
+
+        new TransactionTemplate(transactions)
+                .executeWithoutResult(status -> service.resetPassword("token-valido", "NovaSenha123"));
+        service.forgotPassword(EMAIL);
+
+        ArgumentCaptor<String> links = ArgumentCaptor.forClass(String.class);
+        verify(emailSender, times(2)).sendPasswordResetEmail(eq(EMAIL), links.capture());
+        assertThat(links.getAllValues()).doesNotHaveDuplicates();
+    }
+
+    @Test
+    @DisplayName("reset-password: redefinição desfeita mantém o intervalo")
+    void resetPasswordKeepsTheIntervalOnRollback() {
+        when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.of(user));
+        service.forgotPassword(EMAIL);
+        when(tokenRepository.findByTokenHash(anyString())).thenReturn(Optional.of(validToken()));
+
+        new TransactionTemplate(transactions).executeWithoutResult(status -> {
+            service.resetPassword("token-valido", "NovaSenha123");
+            status.setRollbackOnly();
+        });
+        service.forgotPassword(EMAIL);
+
+        // o link já enviado continua valendo: nada de novo a mandar
+        verify(emailSender, times(1)).sendPasswordResetEmail(eq(EMAIL), anyString());
+    }
+
+    private PasswordResetToken validToken() {
+        return PasswordResetToken.builder().id(UUID.randomUUID()).user(user)
+                .expiresAt(OffsetDateTime.now().plusMinutes(10)).build();
+    }
+
+    /** O ciclo de transação do Spring de verdade, sem banco. */
     private static class FakeTransactions extends AbstractPlatformTransactionManager {
 
-        private final boolean failOnCommit;
-
-        FakeTransactions(boolean failOnCommit) {
-            this.failOnCommit = failOnCommit;
-        }
+        private final List<String> events = new ArrayList<>();
+        private boolean failOnCommit;
 
         @Override
         protected Object doGetTransaction() {
@@ -256,11 +351,12 @@ class PasswordServiceTest {
         @Override
         protected void doCommit(DefaultTransactionStatus status) {
             if (failOnCommit) throw new TransactionSystemException("commit falhou");
+            events.add("commit");
         }
 
         @Override
         protected void doRollback(DefaultTransactionStatus status) {
-            // nada a desfazer
+            events.add("rollback");
         }
     }
 
