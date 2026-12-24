@@ -225,7 +225,7 @@ public class PluggyItemService {
      */
     public Optional<User> envOwnerWithPendingItems() {
         if (ownerEmail == null || ownerEmail.isBlank()) return Optional.empty();
-        String email = ownerEmail.trim();
+        String email = ownerEmail.strip();
         return pendingEnvItems(email) > 0 ? userRepository.findForSignIn(email) : Optional.empty();
     }
 
@@ -286,9 +286,13 @@ public class PluggyItemService {
                 .orElseThrow(() -> new IllegalArgumentException("Usuário não encontrado"));
     }
 
+    /**
+     * Sem distinguir maiúsculas nem os espaços em volta, dos dois lados: a mesma
+     * regra de {@link UserRepository#findForSignIn(String)}, que acha a conta.
+     */
     private boolean isEnvOwner(String email) {
-        return ownerEmail != null && !ownerEmail.isBlank()
-                && ownerEmail.trim().equalsIgnoreCase(email);
+        return email != null && ownerEmail != null && !ownerEmail.isBlank()
+                && ownerEmail.strip().equalsIgnoreCase(email.strip());
     }
 
     private List<String> envItemIds() {

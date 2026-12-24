@@ -12,6 +12,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -382,6 +384,32 @@ class PluggyItemServiceTest {
         when(userRepository.findAllBySimilarEmail(EMAIL.toUpperCase(Locale.ROOT))).thenReturn(List.of(user));
 
         assertThat(service.envOwnerWithPendingItems()).contains(user);
+    }
+
+    @ParameterizedTest(name = "gravado \"{0}\", declarado \"{1}\"")
+    @CsvSource(ignoreLeadingAndTrailingWhitespace = false, value = {
+            "ana@example.com ,ana@example.com",
+            " ana@example.com, ana@example.com ",
+            "ANA@EXAMPLE.COM,ana@example.com",
+            "ana@example.com,ANA@EXAMPLE.COM"
+    })
+    @DisplayName("dono gravado com espaços em volta ou em maiúsculas é escolhido, contado e semeado")
+    void envOwnerIsSeededWhateverTheSpacesAndCapitals(String stored, String declared) {
+        user.setEmail(stored);
+        ReflectionTestUtils.setField(service, "itemIdsRaw", "env-1");
+        ReflectionTestUtils.setField(service, "ownerEmail", declared);
+        when(userRepository.findForSignIn(any())).thenCallRealMethod();
+        when(userRepository.findAllBySimilarEmail(declared.strip())).thenReturn(List.of(user));
+        when(pluggyClient.item("api-key", "env-1"))
+                .thenReturn(Map.of("connector", Map.of("id", 612, "name", "Nubank")));
+        when(pluggyItemRepository.saveAndFlush(any(PluggyItem.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        User chosen = service.envOwnerWithPendingItems().orElseThrow();
+        service.seedFromEnv(chosen, "api-key");
+
+        verify(pluggyItemRepository).saveAndFlush(any(PluggyItem.class));
+        assertThat(service.pendingEnvItems(stored)).isEqualTo(1);
+        assertThat(service.hasEnvSeed(stored)).isTrue();
     }
 
     @Test
