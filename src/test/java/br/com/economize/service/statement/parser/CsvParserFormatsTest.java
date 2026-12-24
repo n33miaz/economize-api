@@ -218,6 +218,50 @@ class CsvParserFormatsTest {
                 .extracting(ParsedTransaction::getDescription).isEqualTo("PIX;\n02/05/2026");
     }
 
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "\"LOJA;01/05/2026;-10,00\nPADARIA\";02/05/2026;-20,00",
+            "\"LOJA;01/05/2026;-10,00\nCAFE;01/05/2026;-3,00\nPADARIA\";02/05/2026;-20,00",
+            // a linha engolida não tem data legível, e a primeira sumiria com ela
+            "\"LOJA;01/05/2026;-10,00\nTotal\";;-20,00"})
+    @DisplayName("Aspas soltas em linhas vizinhas são vistas com a descrição antes da data")
+    void aspasSoltasComADescricaoNoComeco(String linhas) {
+        assertThatThrownBy(() -> ler("Descrição;Data;Valor;\nBOA;30/04/2026;1,00;\n\n" + linhas + "\n"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Linha 4")
+                .hasMessageContaining("aspas");
+    }
+
+    @Test
+    @DisplayName("A linha recusada é a da aspa, e não a do começo do registro")
+    void linhaDaAspaDepoisDeOutraQuebra() {
+        assertThatThrownBy(() -> ler("""
+                Obs;Descrição;Data;Valor
+                "x
+                y";"LOJA;01/05/2026;-10,00
+                z;PADARIA";02/05/2026;-20,00
+                """))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Linha 3");
+    }
+
+    @Test
+    @DisplayName("Descrição de duas linhas antes da data continua uma linha só")
+    void descricaoDeDuasLinhasAntesDaData() {
+        assertThat(ler("Descrição;Data;Valor\n\"LOJA; CENTRO\nFILIAL\";01/05/2026;-10,00\n")).singleElement()
+                .satisfies(tx -> {
+                    assertThat(tx.getDescription()).isEqualTo("LOJA; CENTRO\nFILIAL");
+                    assertThat(tx.getAmount()).isEqualByComparingTo("-10.00");
+                });
+    }
+
+    @Test
+    @DisplayName("O mais depois do número é aceito como o menos")
+    void maisDepoisDoNumero() {
+        assertThat(ler("Data;Valor\n01/05/2026;1.234,56+\n")).singleElement()
+                .satisfies(tx -> assertThat(tx.getAmount()).isEqualByComparingTo("1234.56"));
+    }
+
     @Test
     @DisplayName("Sinal depois do número é lido como sinal")
     void sinalDepoisDoNumero() {

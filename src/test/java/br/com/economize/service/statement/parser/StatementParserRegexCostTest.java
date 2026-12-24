@@ -93,7 +93,8 @@ class StatementParserRegexCostTest {
     @CsvSource(delimiter = '|', ignoreLeadingAndTrailingWhitespace = false, value = {
             "- |x", "- |R$ 1,00", "R$|1", "+1|x", "-R$-|1", "1-|x", "12 C |x", "1 D |x", "1\t|x", "1\u00A0|x",
             "123 |1234x", "123 |123,00", "1,1|x", "1,1%|x", "1.1|D", "R1 |45,00", "$5 |45,00", " |R$ 1,00",
-            "\t|D", "12.50|-", "1,234|C"
+            "\t|D", "12.50|-", "1,234|C", "- |1,00", "-  |x", "1.00.|D", "1.23|D", "R$ |x", "R$ -- |x",
+            "(R$ |x", "1D |x", "12 1500 |x", "1.1.10 |x"
     })
     @DisplayName("TXT: linha de 1 MB de cada escrita do valor é lida ou recusada logo")
     void txtLinhaGiganteDeCadaEscrita(String trecho, String fim) {

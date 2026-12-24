@@ -134,7 +134,8 @@ public class CsvParser implements StatementParserStrategy {
                 } catch (UncheckedIOException e) {
                     throw strayQuote(firstLine + 1);
                 }
-                if (swallowsRow(rec, header)) throw strayQuote(firstLine + 1);
+                int quote = swallowingQuote(rec, header, lines, firstLine);
+                if (quote >= 0) throw strayQuote(quote + 1);
                 ParsedTransaction tx = mapRow(rec, header, occurrences,
                         header.lineIndex + 1 + parser.getCurrentLineNumber());
                 if (tx != null) result.add(tx);
@@ -148,17 +149,31 @@ public class CsvParser implements StatementParserStrategy {
     /**
      * Uma aspa solta pode achar par numa linha de baixo, e os lançamentos entre
      * as duas viram texto da descrição. Quebra de linha dentro de aspas é aceita;
-     * outra linha com data no lugar da data, não.
+     * outra linha com data no lugar da data, não, nem quando cada linha do
+     * arquivo por onde a célula passa tem, sozinha, todas as colunas.
+     *
+     * @return a linha onde a aspa abre, contada do zero, ou -1
      */
-    private boolean swallowsRow(CSVRecord rec, HeaderInfo header) {
+    private int swallowingQuote(CSVRecord rec, HeaderInfo header, List<String> lines, int firstLine) {
+        int open = firstLine;
         for (String cell : rec) {
-            if (cell.indexOf('\n') < 0) continue;
-            for (String line : cell.lines().skip(1).toList()) {
-                String[] cells = line.split(Pattern.quote(String.valueOf(header.delimiter)), header.dateIdx + 2);
-                // a data sozinha na linha é texto; com outra célula ao lado, é lançamento
-                if (cells.length > Math.max(header.dateIdx, 1)
-                        && parseDate(cells[header.dateIdx].trim()) != null) return true;
+            int breaks = (int) cell.chars().filter(c -> c == '\n').count();
+            if (breaks == 0) continue;
+            if (hasDatedLine(cell, header) || lines.subList(open, open + breaks + 1).stream()
+                    .allMatch(line -> line.chars().filter(c -> c == header.delimiter).count() >= header.columns - 1)) {
+                return open;
             }
+            open += breaks;
+        }
+        return -1;
+    }
+
+    private boolean hasDatedLine(String cell, HeaderInfo header) {
+        for (String line : cell.lines().skip(1).toList()) {
+            String[] cells = line.split(Pattern.quote(String.valueOf(header.delimiter)), header.dateIdx + 2);
+            // a data sozinha na linha é texto; com outra célula ao lado, é lançamento
+            if (cells.length > Math.max(header.dateIdx, 1)
+                    && parseDate(cells[header.dateIdx].trim()) != null) return true;
         }
         return false;
     }
@@ -283,7 +298,11 @@ public class CsvParser implements StatementParserStrategy {
         if (historicoIdx >= 0) descIdxs.add(historicoIdx);
         if (descricaoIdx >= 0) descIdxs.add(descricaoIdx);
 
-        return new HeaderInfo(lineIndex, delimiter, dateIdx, amountIdx, idIdx, descIdxs,
+        // o delimitador que sobra no fim do cabeçalho não é coluna
+        int columns = names.size();
+        while (names.get(columns - 1).isEmpty()) columns--;
+
+        return new HeaderInfo(lineIndex, delimiter, columns, dateIdx, amountIdx, idIdx, descIdxs,
                 isCardStatement(names) && delimiter == ',');
     }
 
@@ -384,7 +403,7 @@ public class CsvParser implements StatementParserStrategy {
         }
     }
 
-    private record HeaderInfo(int lineIndex, char delimiter, int dateIdx, int amountIdx,
+    private record HeaderInfo(int lineIndex, char delimiter, int columns, int dateIdx, int amountIdx,
                               int idIdx, List<Integer> descIdxs, boolean card) {
     }
 }

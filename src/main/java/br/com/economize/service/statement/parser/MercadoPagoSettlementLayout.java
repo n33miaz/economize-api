@@ -104,7 +104,7 @@ final class MercadoPagoSettlementLayout {
 
     /** Sem id não é lançamento (rodapé, total): o valor nem é lido. */
     ParsedTransaction map(Row row, int lineNumber) {
-        String id = text(row.getCell(idCol));
+        String id = id(row.getCell(idCol), lineNumber);
         if (id == null || id.isBlank()) return null;
         BigDecimal amount = XlsxParser.readNumber(row.getCell(valorCol), lineNumber);
         OffsetDateTime date = date(row.getCell(dataCol), lineNumber);
@@ -155,11 +155,12 @@ final class MercadoPagoSettlementLayout {
      * @return nulo só quando a célula está vazia; preenchida e ilegível recusa o arquivo
      */
     private static OffsetDateTime date(Cell cell, int lineNumber) {
-        if (cell == null) return null;
-        if (XlsxParser.contentType(cell) == CellType.NUMERIC && DateUtil.isCellDateFormatted(cell)) {
+        CellType type = XlsxParser.contentType(cell, "a data", lineNumber);
+        if (type == CellType.ERROR) throw XlsxParser.unreadable("a data", cell, lineNumber);
+        if (type == CellType.NUMERIC && DateUtil.isCellDateFormatted(cell)) {
             return cell.getLocalDateTimeCellValue().toLocalDate().atStartOfDay().atOffset(ZoneOffset.UTC);
         }
-        String raw = text(cell);
+        String raw = text(cell, type);
         if (raw == null || raw.isBlank()) return null;
         raw = raw.trim();
         try {
@@ -180,9 +181,28 @@ final class MercadoPagoSettlementLayout {
         }
     }
 
+    /**
+     * Um id só pode ser texto ou número. Qualquer outra coisa daria o mesmo id a
+     * linhas diferentes, e só a primeira seria importada.
+     *
+     * @return nulo só quando a célula está vazia
+     */
+    private static String id(Cell cell, int lineNumber) {
+        CellType type = XlsxParser.contentType(cell, "o id", lineNumber);
+        boolean readable = type == CellType.BLANK || type == CellType.STRING
+                || type == CellType.NUMERIC && !DateUtil.isCellDateFormatted(cell);
+        if (!readable) throw XlsxParser.unreadable("o id", cell, lineNumber);
+        return text(cell, type);
+    }
+
+    /** Texto da descrição: o que não dá para ler fica de fora, e não custa o arquivo. */
     private static String text(Cell cell) {
-        if (cell == null) return null;
-        return switch (XlsxParser.contentType(cell)) {
+        if (cell == null || XlsxParser.lacksResult(cell)) return null;
+        return text(cell, XlsxParser.contentType(cell, "a descrição", cell.getRowIndex() + 1));
+    }
+
+    private static String text(Cell cell, CellType type) {
+        return switch (type) {
             case STRING -> cell.getStringCellValue();
             case NUMERIC -> {
                 double v = cell.getNumericCellValue();

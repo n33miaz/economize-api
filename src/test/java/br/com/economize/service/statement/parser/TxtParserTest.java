@@ -171,6 +171,80 @@ class TxtParserTest {
         });
     }
 
+    @ParameterizedTest(name = "{0} -> {1}, {2}")
+    @CsvSource(delimiter = '|', value = {
+            "MERCADO - 100,00       | -100     | MERCADO",
+            "MERCADO -   100,00     | -100     | MERCADO",
+            "MERCADO -\u00A0100,00 | -100     | MERCADO",
+            "MERCADO - 100          | -100     | MERCADO",
+            "MERCADO - 1 234,56     | -1234.56 | MERCADO",
+            "MERCADO - 100,00 D     | -100     | MERCADO",
+            "MERCADO - R$ 100,00    | -100     | MERCADO",
+            "MERCADO - 100,00 900,00 | -100    | MERCADO",
+            "MERCADO - -100,00      | -100     | MERCADO -",
+            "MERCADO - CENTRO 100,00 | 100     | MERCADO - CENTRO"
+    })
+    @DisplayName("O traço separado do valor só por brancos é o sinal dele")
+    void tracoSoltoEOSinal(String linha, String valor, String descricao) {
+        assertThat(ler("05/03/2026 " + linha)).singleElement().satisfies(tx -> {
+            assertThat(tx.getAmount()).isEqualByComparingTo(valor);
+            assertThat(tx.getDescription()).isEqualTo(descricao);
+        });
+    }
+
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource(delimiter = '|', value = {
+            "100,00D        | -100",
+            "100.00D        | -100",
+            "1234.56D       | -1234.56",
+            "100,00C        | 100",
+            "-100,00D       | -100",
+            "100,00-D       | -100",
+            "R$ 100,00D     | -100",
+            "100,00D 900,00 | -100",
+            "100,00D 900,00C | -100"
+    })
+    @DisplayName("C ou D colado no número com centavos é a mesma marca que o separado")
+    void marcaColada(String escrito, String esperado) {
+        assertThat(ler("05/03/2026 MERCADO " + escrito)).singleElement().satisfies(tx -> {
+            assertThat(tx.getAmount()).isEqualByComparingTo(esperado);
+            assertThat(tx.getDescription()).isEqualTo("MERCADO");
+        });
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"100.00+", "100,00+", "R$ 100,00+", "100,00+ C", "100,00+C"})
+    @DisplayName("O mais depois do número é aceito como o menos")
+    void maisDepoisDoNumero(String escrito) {
+        assertThat(ler("05/03/2026 MERCADO " + escrito)).singleElement()
+                .satisfies(tx -> assertThat(tx.getAmount()).isEqualByComparingTo("100"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"Valor (R$) 45,00", "saque em R$ na loja 45,00", "CODIGO 3.1.01 45,00",
+            "TECIDO V2.50 45,00", "LOJA 12C 45,00"})
+    @DisplayName("Cifrão sem número e código na descrição não escondem o valor")
+    void textoNaoEscondeOValor(String linha) {
+        assertThat(ler("05/03/2026 " + linha)).singleElement()
+                .satisfies(tx -> assertThat(tx.getAmount()).isEqualByComparingTo("45"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"LOJA 12 100", "LOJA 12 1500", "LOJA 100D"})
+    @DisplayName("Dois inteiros seguidos na descrição, ou um com letra, não dizem qual é o valor")
+    void inteiroAmbiguoRecusa(String linha) {
+        assertThatThrownBy(() -> ler("05/03/2026 " + linha))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Linha 1");
+    }
+
+    @Test
+    @DisplayName("Colunas de inteiros: vale a primeira, e não o saldo")
+    void colunasDeInteiros() {
+        assertThat(ler("05/03/2026   MERCADO   500   1500")).singleElement()
+                .satisfies(tx -> assertThat(tx.getAmount()).isEqualByComparingTo("500"));
+    }
+
     @ParameterizedTest(name = "[{0}]")
     @ValueSource(strings = {" ", "\t", "\u00A0", "            "})
     @DisplayName("Qualquer branco pode vir entre o R$ e o número")
@@ -203,7 +277,6 @@ class TxtParserTest {
             "LOJA 12\t345,00       | 345 | LOJA 12",
             "PIX   000123   345,00 | 345 | PIX   000123",
             "JUROS 2,5% 10,00      | 10  | JUROS 2,5%",
-            "MERCADO - 100,00      | 100 | MERCADO -",
             "CONTA 1234-5 45,00    | 45  | CONTA 1234-5"
     })
     @DisplayName("Número da descrição não é o valor")
@@ -215,9 +288,12 @@ class TxtParserTest {
     }
 
     @ParameterizedTest(name = "{0}")
-    @ValueSource(strings = {"R$ abc", "R$", "R$ -- 900,00", "R$ 12x", "MERCADO100,00", "100,00D 900,00",
+    @ValueSource(strings = {"R$ -- 900,00", "R$ 12x", "MERCADO100,00", "MERCADO100.00",
             "1,234", "(100,00)", "$50,00 900,00", "-100,00-", "- R$ -100,00", "-100,00 C", "+100,00 D",
             "-\tR$ 100,00", "12345678901234567890,00", "1.23.456,00",
+            "12345678901234567890.00", "1.23.456.00", "(100.00)", "$50.00 900.00", "100,00X 900,00",
+            "100.00X 900.00", "-100.00-", "- 100,00-", "- +100,00", "- 100,00 C", "-100,00C", "+100.00D",
+            "R$ 100D", "(R$ 100)", "R$ -\t100,00", "100,00D C", "100,5D 900,00",
             // "LOJA 12" e 345,00, ou 12.345,00: os dois são possíveis
             "LOJA 12 345,00"})
     @DisplayName("O que é claramente um valor e não dá para ler recusa o arquivo")
@@ -229,7 +305,10 @@ class TxtParserTest {
 
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"01/05/2026 a 31/05/2026", "Período: 01/05/2026 a 31/05/2026",
-            "01/05/2026 AGENCIA 1234-5", "01/05/2026 CNPJ 12.345.678/0001-90", "01/05/2026 TAXA 2,5%"})
+            "01/05/2026 AGENCIA 1234-5", "01/05/2026 CNPJ 12.345.678/0001-90", "01/05/2026 TAXA 2,5%",
+            "01/05/2026 TAXA 2.50%", "01/05/2026 VENCIMENTO 05.06.2026",
+            "Extrato de 01/05/2026 a 31/05/2026 - valores em R$", "01/05/2026 Valor (R$)",
+            "01/05/2026 valores em R$ mil", "01/05/2026 R$"})
     @DisplayName("Linha com data e sem valor não é lançamento")
     void linhaDatadaSemValorEPulada(String linha) {
         assertThat(ler(linha + "\n05/03/2026 MERCADO -8,00")).singleElement()

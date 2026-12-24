@@ -205,6 +205,36 @@ class MercadoPagoSettlementLayoutTest {
         }
     }
 
+    @ParameterizedTest(name = "coluna {0}, calculada: {1}")
+    @CsvSource({"0, false", "6, false", "7, false", "0, true", "6, true", "7, true"})
+    @DisplayName("fórmula sem resultado ou com erro no id, na data ou no valor recusa e diz a linha")
+    void formulaIlegivelRecusa(int coluna, boolean calculada) throws IOException {
+        try (XSSFWorkbook wb = new XSSFWorkbook(planilha(CABECALHO, LINHAS));
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            wb.getSheetAt(0).getRow(2).createCell(coluna).setCellFormula(calculada ? "1/0" : "1+1");
+            if (calculada) wb.getCreationHelper().createFormulaEvaluator().evaluateAll();
+            wb.write(out);
+
+            assertThatThrownBy(() -> parser.parse(new ByteArrayInputStream(out.toByteArray())))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("Linha 3")
+                    .hasMessageContaining(coluna == 0 ? "o id" : coluna == 6 ? "a data" : "o valor");
+        }
+    }
+
+    @Test
+    @DisplayName("fórmula sem resultado na descrição não recusa nem vira \"0\"")
+    void formulaSemResultadoNaDescricao() throws IOException {
+        try (XSSFWorkbook wb = new XSSFWorkbook(planilha(CABECALHO, linhaCom(7, "5.00")));
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            wb.getSheetAt(0).getRow(1).createCell(1).setCellFormula("\"Pix\"");
+            wb.write(out);
+
+            assertThat(parser.parse(new ByteArrayInputStream(out.toByteArray()))).singleElement()
+                    .extracting(ParsedTransaction::getDescription).isEqualTo("Pagamento aprovado");
+        }
+    }
+
     private static String[][] linhaCom(int coluna, String escrito) {
         String[] linha = LINHAS[0].clone();
         linha[coluna] = escrito;

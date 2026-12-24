@@ -51,9 +51,11 @@ final class AmountReader {
         // `\s` NÃO casa com espaço não-quebrável, e é justamente ele que alguns
         // extratos põem entre "R$" e o número; `\h` cobre os dois.
         String value = raw.replace("R$", "").replaceAll("[\\s\\h]+", "");
-        // "100,00-": alguns extratos põem o menos depois do número
+        // "100,00-", "100,00+": alguns extratos põem o sinal depois do número
         if (value.endsWith("-") && !value.startsWith("-") && !value.startsWith("+")) {
             value = "-" + value.substring(0, value.length() - 1);
+        } else if (value.endsWith("+") && !value.startsWith("-") && !value.startsWith("+")) {
+            value = value.substring(0, value.length() - 1);
         }
         if (THOUSANDS_ONLY.matcher(value).matches()) return value.replace(".", "");
         int lastComma = value.lastIndexOf(',');

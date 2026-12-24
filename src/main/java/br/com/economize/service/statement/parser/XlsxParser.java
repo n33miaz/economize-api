@@ -82,7 +82,9 @@ public class XlsxParser implements StatementParserStrategy {
         try (Workbook wb = new XSSFWorkbook(new ByteArrayInputStream(bytes))) {
             Sheet sheet = wb.getSheetAt(0);
             if (sheet == null) return out;
-            Map<String, Integer> header = readHeader(sheet.getRow(sheet.getFirstRowNum()));
+            List<String> names = headerNames(sheet.getRow(sheet.getFirstRowNum()));
+            Map<String, Integer> header = new HashMap<>();
+            for (int i = 0; i < names.size(); i++) header.put(names.get(i), i);
             // Layouts com cabeçalho próprio vêm ANTES do genérico: o relatório do
             // Mercado Pago não tem coluna "Data" nem "Valor" e cairia no erro de
             // "colunas obrigatórias" mesmo sendo um extrato perfeitamente legível
@@ -103,16 +105,20 @@ public class XlsxParser implements StatementParserStrategy {
             if (dateCol < 0 || amountCol < 0) {
                 throw new IllegalArgumentException("XLSX precisa ter colunas Data e Valor");
             }
-            boolean card = CsvParser.isCardStatement(headerNames(sheet.getRow(sheet.getFirstRowNum())));
+            boolean card = CsvParser.isCardStatement(names);
             Map<String, Integer> occurrences = new HashMap<>();
             for (int i = sheet.getFirstRowNum() + 1; i <= sheet.getLastRowNum(); i++) {
                 Row row = sheet.getRow(i);
                 if (row == null) continue;
                 // sem data não é lançamento (rodapé, total): o valor nem é lido
-                OffsetDateTime date = readDate(row.getCell(dateCol));
-                if (date == null) continue;
+                Cell dateCell = row.getCell(dateCol);
+                OffsetDateTime date = readDate(dateCell, i + 1);
+                CellType dateType = contentType(dateCell, "a data", i + 1);
+                if (date == null && (dateType == CellType.BLANK || dateType == CellType.STRING)) continue;
                 BigDecimal written = readNumber(row.getCell(amountCol), i + 1);
                 if (written == null) continue;
+                // número sem formato de data ao lado de um valor: o dia não dá para saber
+                if (date == null) throw unreadable("a data", dateCell, i + 1);
                 BigDecimal value = card ? written.negate() : written;
                 String desc = descCol >= 0 ? readString(row.getCell(descCol)) : "";
                 if (desc == null) desc = "";
@@ -184,26 +190,15 @@ public class XlsxParser implements StatementParserStrategy {
         return false;
     }
 
-    private Map<String, Integer> readHeader(Row row) {
-        Map<String, Integer> map = new HashMap<>();
-        if (row == null) return map;
-        for (int i = 0; i < row.getLastCellNum(); i++) {
-            Cell cell = row.getCell(i);
-            if (cell == null) continue;
-            map.put(headerName(cell), i);
-        }
-        return map;
-    }
-
-    /** Todos os nomes na ordem; no mapa as células vazias se juntam numa só. */
+    /** Os nomes por posição; a célula que não existe no arquivo é um nome vazio. */
     private static List<String> headerNames(Row row) {
         List<String> names = new ArrayList<>();
-        for (Cell cell : row) names.add(headerName(cell));
+        if (row == null) return names;
+        for (int i = 0; i < row.getLastCellNum(); i++) {
+            Cell cell = row.getCell(i);
+            names.add(cell == null ? "" : cell.getStringCellValue().toLowerCase().trim());
+        }
         return names;
-    }
-
-    private static String headerName(Cell cell) {
-        return cell.getStringCellValue().toLowerCase().trim();
     }
 
     private int pick(Map<String, Integer> header, String... keys) {
@@ -220,9 +215,10 @@ public class XlsxParser implements StatementParserStrategy {
             DateTimeFormatter.ofPattern("yyyy-MM-dd"),
             DateTimeFormatter.ofPattern("dd-MM-yyyy"));
 
-    private OffsetDateTime readDate(Cell cell) {
-        if (cell == null) return null;
-        CellType type = contentType(cell);
+    /** Nulo para o que não é data: vazia, texto de rodapé ou número sem formato de data. */
+    private OffsetDateTime readDate(Cell cell, int lineNumber) {
+        CellType type = contentType(cell, "a data", lineNumber);
+        if (type == CellType.ERROR) throw unreadable("a data", cell, lineNumber);
         if (type == CellType.NUMERIC
                 && DateUtil.isCellDateFormatted(cell)) {
             // getDateCellValue() interpreta o serial do Excel no fuso da JVM: num
@@ -243,24 +239,38 @@ public class XlsxParser implements StatementParserStrategy {
         return null;
     }
 
-    /** O tipo do que a célula mostra: na fórmula, o do resultado salvo. */
-    static CellType contentType(Cell cell) {
+    /**
+     * O tipo do que a célula mostra: na fórmula, o do resultado salvo. Sem o
+     * resultado salvo o POI responderia zero, e o arquivo é recusado.
+     *
+     * @param what a coluna, com o artigo, para a mensagem: "o valor", "a data"
+     */
+    static CellType contentType(Cell cell, String what, int lineNumber) {
+        if (cell == null) return CellType.BLANK;
+        if (lacksResult(cell)) throw unreadable(what, cell, lineNumber);
         return cell.getCellType() == CellType.FORMULA ? cell.getCachedFormulaResultType() : cell.getCellType();
+    }
+
+    static boolean lacksResult(Cell cell) {
+        return cell instanceof XSSFCell xssf && cell.getCellType() == CellType.FORMULA && xssf.getRawValue() == null;
+    }
+
+    static IllegalArgumentException unreadable(String what, Cell cell, int lineNumber) {
+        return AmountReader.unreadable(what, cell.toString(), lineNumber);
     }
 
     /** Nulo só quando a célula está vazia; preenchida e ilegível recusa o arquivo. */
     static BigDecimal readNumber(Cell cell, int lineNumber) {
-        if (cell == null) return null;
-        CellType type = contentType(cell);
-        // Fórmula salva sem o resultado: o POI responderia zero
-        if (cell instanceof XSSFCell xssf && cell.getCellType() == CellType.FORMULA && xssf.getRawValue() == null) {
-            throw AmountReader.unreadable(cell.toString(), lineNumber);
+        CellType type = contentType(cell, "o valor", lineNumber);
+        // a data tem um número por baixo, que não é o que a célula mostra
+        if (type == CellType.NUMERIC && DateUtil.isCellDateFormatted(cell)) {
+            throw unreadable("o valor", cell, lineNumber);
         }
         BigDecimal value = switch (type) {
             case BLANK -> null;
             case NUMERIC -> BigDecimal.valueOf(cell.getNumericCellValue());
             case STRING -> AmountReader.read(cell.getStringCellValue(), lineNumber);
-            default -> throw AmountReader.unreadable(cell.toString(), lineNumber);
+            default -> throw unreadable("o valor", cell, lineNumber);
         };
         // A conta em ponto flutuante traz mais casas do que o banco guarda; sem
         // arredondar igual, o reenvio não casaria com a linha já gravada

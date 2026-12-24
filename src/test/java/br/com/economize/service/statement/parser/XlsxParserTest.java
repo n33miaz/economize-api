@@ -39,7 +39,7 @@ class XlsxParserTest {
             Sheet sheet = wb.createSheet("Extrato");
             Row header = sheet.createRow(0);
             for (int i = 0; i < cabecalho.length; i++) {
-                header.createCell(i).setCellValue(cabecalho[i]);
+                if (cabecalho[i] != null) header.createCell(i).setCellValue(cabecalho[i]);
             }
             CellStyle estiloData = wb.createCellStyle();
             estiloData.setDataFormat(wb.getCreationHelper().createDataFormat().getFormat("dd/mm/yyyy"));
@@ -193,6 +193,29 @@ class XlsxParserTest {
                 new String[] { "date", "", "title", "amount", "" },
                 new Object[][] { { "2026-03-05", "x", "CAFE", -8 } }))).singleElement()
                 .extracting(ParsedTransaction::getType).isEqualTo("DEBIT");
+    }
+
+    @Test
+    @DisplayName("Célula que não existe no cabeçalho conta como nome vazio")
+    void celulaInexistenteNoCabecalho() throws IOException {
+        // células 0, 2 e 3: não é o cabeçalho da fatura, e o sinal é o da planilha
+        assertThat(parser.parse(planilha(
+                new String[] { "date", null, "title", "amount" },
+                new Object[][] { { "2026-03-05", "x", "CAFE", -8 } }))).singleElement()
+                .extracting(ParsedTransaction::getType).isEqualTo("DEBIT");
+        // nas pontas ela não conta, como a célula vazia
+        assertThat(parser.parse(planilha(
+                new String[] { null, "date", "title", "amount" },
+                new Object[][] { { null, "2026-03-05", "CAFE", 8 } }))).singleElement()
+                .extracting(ParsedTransaction::getType).isEqualTo("DEBIT");
+    }
+
+    @Test
+    @DisplayName("Número sem formato de data e sem valor ao lado é rodapé, e não recusa")
+    void contagemNoRodapeEPulada() throws IOException {
+        assertThat(parser.parse(planilha(
+                new String[] { "Data", "Valor" },
+                new Object[][] { { "05/03/2026", 10 }, { 1, null } }))).hasSize(1);
     }
 
     @Test
