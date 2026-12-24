@@ -8,12 +8,34 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 @Repository
 public interface UserRepository extends JpaRepository<User, UUID> {
     Optional<User> findByEmail(String email);
+
+    /** Todas as contas com este e-mail, sem distinguir maiúsculas. */
+    List<User> findAllByEmailIgnoreCase(String email);
+
+    /**
+     * A conta de quem DIGITOU o e-mail (login e recuperação de senha): vale a
+     * correspondência exata; sem ela, a que ignora maiúsculas, desde que seja
+     * uma só. Contas antigas que diferem apenas nas maiúsculas continuam
+     * separadas, e entre duas candidatas não se escolhe por ninguém.
+     *
+     * <p>Uma consulta só, haja conta ou não. Quem já tem o e-mail gravado (o do
+     * token) continua em {@link #findByEmail(String)}.
+     */
+    default Optional<User> findForSignIn(String typedEmail) {
+        String email = typedEmail.strip();
+        List<User> matches = findAllByEmailIgnoreCase(email);
+        return matches.stream()
+                .filter(user -> email.equals(user.getEmail()))
+                .findFirst()
+                .or(() -> matches.size() == 1 ? Optional.of(matches.get(0)) : Optional.empty());
+    }
 
     /**
      * Só a versão da sessão, sem carregar a entidade: é a consulta que o filtro

@@ -1,5 +1,6 @@
 package br.com.economize.service;
 
+import br.com.economize.controller.AuthController;
 import br.com.economize.model.PasswordResetToken;
 import br.com.economize.model.User;
 import br.com.economize.repository.PasswordResetTokenRepository;
@@ -14,17 +15,23 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.web.reactive.server.WebTestClient;
 
+import java.time.Duration;
 import java.time.OffsetDateTime;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -33,6 +40,11 @@ class PasswordServiceTest {
 
     private static final String EMAIL = "ana@economize.dev";
     private static final String RESET_URL_BASE = "https://app.test/reset-password";
+
+    private static final Duration INTERVAL = Duration.ofMinutes(2);
+
+    /** Relógio do intervalo entre recuperações, em nanossegundos. */
+    private final AtomicLong now = new AtomicLong();
 
     @Mock
     private UserRepository userRepository;
@@ -57,13 +69,13 @@ class PasswordServiceTest {
     @BeforeEach
     void setUp() {
         service = new PasswordService(userRepository, tokenRepository, passwordEncoder, emailSender, sessionVersions,
-                RESET_URL_BASE);
+                RESET_URL_BASE, INTERVAL, () -> now.get());
     }
 
     @Test
     @DisplayName("forgot-password: gera token aleatório, persiste só o SHA-256 e envia o link por e-mail")
     void forgotPasswordGeneratesTokenAndPersistsOnlyHash() {
-        when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user));
+        when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.of(user));
         when(tokenRepository.save(any(PasswordResetToken.class))).thenAnswer(inv -> inv.getArgument(0));
 
         service.forgotPassword(EMAIL);
@@ -91,7 +103,7 @@ class PasswordServiceTest {
     @Test
     @DisplayName("forgot-password: invalida tokens anteriores não usados do mesmo usuário")
     void forgotPasswordInvalidatesPreviousUnusedTokens() {
-        when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user));
+        when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.of(user));
         when(tokenRepository.save(any(PasswordResetToken.class))).thenAnswer(inv -> inv.getArgument(0));
 
         service.forgotPassword(EMAIL);
@@ -102,13 +114,78 @@ class PasswordServiceTest {
     @Test
     @DisplayName("forgot-password: e-mail inexistente não gera token, não envia e-mail e não lança erro")
     void forgotPasswordIsNeutralForUnknownEmail() {
-        when(userRepository.findByEmail("nao-existe@economize.dev")).thenReturn(Optional.empty());
+        when(userRepository.findForSignIn("nao-existe@economize.dev")).thenReturn(Optional.empty());
 
         service.forgotPassword("nao-existe@economize.dev");
 
         verify(tokenRepository, never()).save(any());
         verify(tokenRepository, never()).deleteByUserIdAndUsedAtIsNull(any());
         verify(emailSender, never()).sendPasswordResetEmail(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("forgot-password: segundo pedido dentro do intervalo não envia nada e responde o mesmo 202")
+    void forgotPasswordSendsOneMessagePerInterval() {
+        when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.of(user));
+        WebTestClient client = WebTestClient.bindToController(new AuthController(
+                userRepository, passwordEncoder, null, service, null, null, sessionVersions)).build();
+
+        String first = askForReset(client);
+        now.addAndGet(INTERVAL.minusSeconds(1).toNanos());
+        String second = askForReset(client);
+
+        assertThat(second).isEqualTo(first);
+        verify(emailSender, times(1)).sendPasswordResetEmail(eq(EMAIL), anyString());
+        // o link que já está na caixa de entrada continua valendo
+        verify(tokenRepository, times(1)).deleteByUserIdAndUsedAtIsNull(user.getId());
+        verify(tokenRepository, times(1)).save(any());
+    }
+
+    private String askForReset(WebTestClient client) {
+        return client.post().uri("/api/v1/auth/forgot-password")
+                .bodyValue(Map.of("email", EMAIL))
+                .exchange()
+                .expectStatus().isAccepted()
+                .expectBody(String.class).returnResult().getResponseBody();
+    }
+
+    @Test
+    @DisplayName("forgot-password: passado o intervalo, um novo pedido envia de novo")
+    void forgotPasswordSendsAgainAfterTheInterval() {
+        when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.of(user));
+
+        service.forgotPassword(EMAIL);
+        now.addAndGet(INTERVAL.toNanos());
+        service.forgotPassword(EMAIL);
+
+        verify(emailSender, times(2)).sendPasswordResetEmail(eq(EMAIL), anyString());
+    }
+
+    @Test
+    @DisplayName("forgot-password: o intervalo é por conta, uma não segura a outra")
+    void forgotPasswordIntervalIsPerAccount() {
+        User other = User.builder().id(UUID.randomUUID()).name("Bia").email("bia@economize.dev").build();
+        when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.of(user));
+        when(userRepository.findForSignIn(other.getEmail())).thenReturn(Optional.of(other));
+
+        service.forgotPassword(EMAIL);
+        service.forgotPassword(other.getEmail());
+
+        verify(emailSender).sendPasswordResetEmail(eq(EMAIL), anyString());
+        verify(emailSender).sendPasswordResetEmail(eq(other.getEmail()), anyString());
+    }
+
+    @Test
+    @DisplayName("forgot-password: envio que falhou não gasta o intervalo")
+    void forgotPasswordCanRetryAfterAFailedDelivery() {
+        when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.of(user));
+        doThrow(new IllegalStateException("smtp fora do ar")).doNothing()
+                .when(emailSender).sendPasswordResetEmail(anyString(), anyString());
+
+        service.forgotPassword(EMAIL);
+        service.forgotPassword(EMAIL);
+
+        verify(emailSender, times(2)).sendPasswordResetEmail(eq(EMAIL), anyString());
     }
 
     @Test

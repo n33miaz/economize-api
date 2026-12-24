@@ -23,6 +23,6 @@ public class LogEmailSender implements EmailSender {
         // WARN e não DEBUG: um aviso de segurança que ninguém recebeu é
         // exatamente o tipo de coisa que precisa aparecer no log de produção
         log.warn("Envio de e-mail desabilitado (economize.mail.enabled=false): aviso de segurança "
-                + "para {} NÃO foi enviado — {}", to, message);
+                + "para {} NÃO foi enviado — {}", LogSafe.email(to), message);
     }
 }
