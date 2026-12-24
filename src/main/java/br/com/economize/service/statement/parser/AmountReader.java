@@ -37,15 +37,24 @@ final class AmountReader {
     }
 
     static IllegalArgumentException unreadable(String raw, long lineNumber) {
+        return unreadable("o valor", raw, lineNumber);
+    }
+
+    /** @param what o que não foi lido, com o artigo: "o valor", "a data" */
+    static IllegalArgumentException unreadable(String what, String raw, long lineNumber) {
         String shown = raw.length() > MAX_AMOUNT_LENGTH ? raw.substring(0, MAX_AMOUNT_LENGTH) + "..." : raw;
-        return new IllegalArgumentException("Linha " + lineNumber + ": não foi possível ler o valor \""
-                + shown + "\". Nada foi importado; corrija o valor e envie o arquivo de novo.");
+        return new IllegalArgumentException("Linha " + lineNumber + ": não foi possível ler " + what + " \""
+                + shown + "\". Nada foi importado; corrija " + what + " e envie o arquivo de novo.");
     }
 
     private static String normalize(String raw) {
         // `\s` NÃO casa com espaço não-quebrável, e é justamente ele que alguns
         // extratos põem entre "R$" e o número; `\h` cobre os dois.
         String value = raw.replace("R$", "").replaceAll("[\\s\\h]+", "");
+        // "100,00-": alguns extratos põem o menos depois do número
+        if (value.endsWith("-") && !value.startsWith("-") && !value.startsWith("+")) {
+            value = "-" + value.substring(0, value.length() - 1);
+        }
         if (THOUSANDS_ONLY.matcher(value).matches()) return value.replace(".", "");
         int lastComma = value.lastIndexOf(',');
         int lastDot = value.lastIndexOf('.');

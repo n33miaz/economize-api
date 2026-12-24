@@ -3,6 +3,7 @@ package br.com.economize.service.statement.parser;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
@@ -86,6 +87,27 @@ class StatementParserRegexCostTest {
         String linha = "01/01/2020 a " + trecho.repeat(1_000_000 / trecho.length());
         assertTimeoutPreemptively(Duration.ofSeconds(1),
                 () -> new TxtParser().parse(bytes(linha)));
+    }
+
+    @ParameterizedTest(name = "\"{0}\" repetido, depois \"{1}\"")
+    @CsvSource(delimiter = '|', ignoreLeadingAndTrailingWhitespace = false, value = {
+            "- |x", "- |R$ 1,00", "R$|1", "+1|x", "-R$-|1", "1-|x", "12 C |x", "1 D |x", "1\t|x", "1\u00A0|x",
+            "123 |1234x", "123 |123,00", "1,1|x", "1,1%|x", "1.1|D", "R1 |45,00", "$5 |45,00", " |R$ 1,00",
+            "\t|D", "12.50|-", "1,234|C"
+    })
+    @DisplayName("TXT: linha de 1 MB de cada escrita do valor é lida ou recusada logo")
+    void txtLinhaGiganteDeCadaEscrita(String trecho, String fim) {
+        String repetido = trecho.repeat(1_000_000 / trecho.length());
+        for (String linha : List.of("01/01/2020 a " + repetido + fim, "01/01/2020 a R$" + repetido + fim,
+                "01/01/2020 a -" + repetido + fim, "01/01/2020 a 1,00" + repetido + fim)) {
+            assertTimeoutPreemptively(PRAZO, () -> {
+                try {
+                    new TxtParser().parse(bytes(linha));
+                } catch (IllegalArgumentException recusado) {
+                    assertThat(recusado).hasMessageContaining("Linha 1");
+                }
+            });
+        }
     }
 
     @Test

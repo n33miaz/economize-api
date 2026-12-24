@@ -111,7 +111,12 @@ class TxtParserTest {
     @CsvSource(delimiter = '|', value = {
             "-1234,56   8765,43 | -1234.56",
             "-150,75 1.234,56   | -150.75",
-            "500 1234,56        | 500"
+            "-500 1234,56       | -500",
+            "45,00 900,00       | 45.00",
+            "R$ 45 90,00        | 45",
+            "100,00 D 900,00 C  | -100.00",
+            // o número inteiro só é o valor quando a linha não tem outro
+            "500 1234,56        | 1234.56"
     })
     @DisplayName("A coluna de saldo depois do valor não entra nele")
     void saldoAoLadoNaoEntraNoValor(String colunas, String esperado) {
@@ -138,6 +143,106 @@ class TxtParserTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Linha 3")
                 .hasMessageContaining(escrito);
+    }
+
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource(delimiter = '|', value = {
+            "+100,00       | 100.00",
+            "-100,00       | -100.00",
+            "R$-100,00     | -100.00",
+            "R$ -100,00    | -100.00",
+            "-R$ 100,00    | -100.00",
+            "- R$ 100,00   | -100.00",
+            "- R$ 1.234,56 | -1234.56",
+            "100,00-       | -100.00",
+            "R$ 100,00-    | -100.00",
+            "100,00 C      | 100.00",
+            "100,00 D      | -100.00",
+            "-100,00 D     | -100.00",
+            "1.234,56   D  | -1234.56",
+            "500 D         | -500"
+    })
+    @DisplayName("O sinal vale em todas as escritas do extrato")
+    void sinalEmTodasAsEscritas(String escrito, String esperado) {
+        assertThat(ler("05/03/2026 MERCADO " + escrito)).singleElement().satisfies(tx -> {
+            assertThat(tx.getAmount()).isEqualByComparingTo(esperado);
+            assertThat(tx.getType()).isEqualTo(esperado.startsWith("-") ? "DEBIT" : "CREDIT");
+            assertThat(tx.getDescription()).isEqualTo("MERCADO");
+        });
+    }
+
+    @ParameterizedTest(name = "[{0}]")
+    @ValueSource(strings = {" ", "\t", "\u00A0", "            "})
+    @DisplayName("Qualquer branco pode vir entre o R$ e o número")
+    void brancoDepoisDoCifrao(String branco) {
+        assertThat(ler("05/03/2026 MERCADO -R$" + branco + "1.234,56")).singleElement()
+                .satisfies(tx -> assertThat(tx.getAmount()).isEqualByComparingTo("-1234.56"));
+    }
+
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource(delimiter = '|', value = {
+            "12.50     | 12.5",
+            "-12.50    | -12.5",
+            "1.234     | 1234",
+            "1,234.56  | 1234.56",
+            "1 234,56  | 1234.56",
+            "1 234.56  | 1234.56"
+    })
+    @DisplayName("Ponto e vírgula são lidos como no CSV")
+    void pontoEVirgulaComoNoCsv(String escrito, String esperado) {
+        assertThat(ler("05/03/2026   MERCADO   " + escrito)).singleElement()
+                .satisfies(tx -> assertThat(tx.getAmount()).isEqualByComparingTo(esperado));
+    }
+
+    @ParameterizedTest(name = "{0} -> {1}, {2}")
+    @CsvSource(delimiter = '|', value = {
+            "POSTO R12 45,00       | 45  | POSTO R12",
+            "R1 150,00             | 150 | R1",
+            "$5 45,00              | 45  | $5",
+            "LOJA 12\t45,00        | 45  | LOJA 12",
+            "LOJA 12\t345,00       | 345 | LOJA 12",
+            "PIX   000123   345,00 | 345 | PIX   000123",
+            "JUROS 2,5% 10,00      | 10  | JUROS 2,5%",
+            "MERCADO - 100,00      | 100 | MERCADO -",
+            "CONTA 1234-5 45,00    | 45  | CONTA 1234-5"
+    })
+    @DisplayName("Número da descrição não é o valor")
+    void numeroDaDescricaoNaoEOValor(String linha, String valor, String descricao) {
+        assertThat(ler("05/03/2026 " + linha)).singleElement().satisfies(tx -> {
+            assertThat(tx.getAmount()).isEqualByComparingTo(valor);
+            assertThat(tx.getDescription()).isEqualTo(descricao);
+        });
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"R$ abc", "R$", "R$ -- 900,00", "R$ 12x", "MERCADO100,00", "100,00D 900,00",
+            "1,234", "(100,00)", "$50,00 900,00", "-100,00-", "- R$ -100,00", "-100,00 C", "+100,00 D",
+            "-\tR$ 100,00", "12345678901234567890,00", "1.23.456,00",
+            // "LOJA 12" e 345,00, ou 12.345,00: os dois são possíveis
+            "LOJA 12 345,00"})
+    @DisplayName("O que é claramente um valor e não dá para ler recusa o arquivo")
+    void valorClaroEIlegivelRecusa(String escrito) {
+        assertThatThrownBy(() -> ler("EXTRATO\n05/03/2026 COMPRA " + escrito))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Linha 2");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"01/05/2026 a 31/05/2026", "Período: 01/05/2026 a 31/05/2026",
+            "01/05/2026 AGENCIA 1234-5", "01/05/2026 CNPJ 12.345.678/0001-90", "01/05/2026 TAXA 2,5%"})
+    @DisplayName("Linha com data e sem valor não é lançamento")
+    void linhaDatadaSemValorEPulada(String linha) {
+        assertThat(ler(linha + "\n05/03/2026 MERCADO -8,00")).singleElement()
+                .extracting(ParsedTransaction::getDescription).isEqualTo("MERCADO");
+    }
+
+    @Test
+    @DisplayName("Valor logo depois da data entra, sem descrição")
+    void valorLogoDepoisDaData() {
+        assertThat(ler("05/03/2026 -10,00")).singleElement().satisfies(tx -> {
+            assertThat(tx.getAmount()).isEqualByComparingTo("-10.00");
+            assertThat(tx.getDescription()).isEmpty();
+        });
     }
 
     @Test

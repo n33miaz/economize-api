@@ -228,6 +228,20 @@ class StatementRowIdentityTest {
     }
 
     @Test
+    @DisplayName("TXT que tinha entrado com o sinal errado e é reenviado: a linha certa entra e a antiga fica")
+    void txtLidoErradoEReenviado() {
+        // "100,00-" entrava como 100,00
+        gravarComIdAntigo("TXT-20260305-100-38d5a243-0", "100.00", "MERCADO");
+
+        BankStatementService.ImportResult reenvio = importarTxt("05/03/2026   MERCADO   100,00-");
+
+        assertThat(reenvio.transactionsImported()).isEqualTo(1);
+        assertThat(gravadas).extracting(BankTransaction::getAmount)
+                .usingElementComparator(BigDecimal::compareTo)
+                .containsExactly(new BigDecimal("100"), new BigDecimal("-100"));
+    }
+
+    @Test
     @DisplayName("O mesmo CSV de conta duas vezes não traz nada novo")
     void csvRepetidoNaoDuplica() {
         String linhas = """
