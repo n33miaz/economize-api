@@ -20,6 +20,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Ciclo de vida das conexões (itens) do Pluggy por usuário — EC-106. O fluxo é
@@ -215,6 +216,17 @@ public class PluggyItemService {
         return envItemIds().stream()
                 .filter(itemId -> !pluggyItemRepository.existsByItemId(itemId))
                 .count();
+    }
+
+    /**
+     * O dono declarado, quando ainda há item de env fora da tabela. A semente
+     * só roda dentro da sync dele, e a sincronização automática escolhe os
+     * usuários pela tabela: sem isto ele dependeria de um primeiro toque.
+     */
+    public Optional<User> envOwnerWithPendingItems() {
+        if (ownerEmail == null || ownerEmail.isBlank()) return Optional.empty();
+        String email = ownerEmail.trim();
+        return pendingEnvItems(email) > 0 ? userRepository.findByEmail(email) : Optional.empty();
     }
 
     public boolean hasEnvSeed(String email) {
