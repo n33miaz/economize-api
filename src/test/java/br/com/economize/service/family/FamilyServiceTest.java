@@ -16,6 +16,7 @@ import br.com.economize.repository.FamilyGroupRepository;
 import br.com.economize.repository.FamilyInviteRepository;
 import br.com.economize.repository.FamilyMemberRepository;
 import br.com.economize.repository.UserRepository;
+import br.com.economize.service.ExpiredRowsPurge;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -79,6 +80,8 @@ class FamilyServiceTest {
     private br.com.economize.repository.BankTransactionRepository bankTransactionRepository;
     @Mock
     private FamilyTransferService familyTransferService;
+    @Mock
+    private ExpiredRowsPurge expiredRows;
 
     @Spy
     private TransactionTemplate transaction = new TransactionTemplate(mock(PlatformTransactionManager.class));
@@ -256,8 +259,8 @@ class FamilyServiceTest {
 
         // a purga antes e fora da transação da emissão; depois, com a casa
         // travada, o anterior não usado sai antes do novo entrar
-        InOrder order = inOrder(inviteRepository, groupRepository, transaction);
-        order.verify(inviteRepository).deleteByExpiresAtBefore(any());
+        InOrder order = inOrder(expiredRows, inviteRepository, groupRepository, transaction);
+        order.verify(expiredRows).purge(ExpiredRowsPurge.Table.FAMILY_INVITES);
         order.verify(transaction).execute(any());
         order.verify(groupRepository).lockById(casa.getId());
         order.verify(inviteRepository).deleteByGroupIdAndUsedAtIsNull(casa.getId());

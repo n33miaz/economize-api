@@ -10,6 +10,7 @@ import br.com.economize.model.TrustedDevice;
 import br.com.economize.model.User;
 import br.com.economize.model.UserMfa;
 import br.com.economize.security.SessionVersionService;
+import br.com.economize.service.ExpiredRowsPurge;
 import br.com.economize.service.PasswordService;
 import br.com.economize.service.TrustedDeviceService;
 import br.com.economize.service.family.FamilyService;
@@ -21,8 +22,10 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -48,6 +51,7 @@ import java.util.function.Consumer;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -61,6 +65,7 @@ import static org.mockito.Mockito.when;
  * está no {@code ExpiredPurgePostgresIT}.
  */
 @DataJpaTest
+@Import({ExpiredRowsPurge.class, TrustedDeviceService.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @DisplayName("Purga dos vencidos: duas transações ao mesmo tempo")
 class ExpiredPurgeTest {
@@ -78,6 +83,10 @@ class ExpiredPurgeTest {
     @Autowired private UserRepository users;
     @Autowired private PlatformTransactionManager transactionManager;
     @Autowired private JdbcTemplate jdbc;
+    @Autowired private ExpiredRowsPurge expiredRows;
+    /** O bean, com as transações que o Spring põe em volta: é ele que o login chama. */
+    @Autowired private TrustedDeviceService deviceService;
+    @MockitoBean private EmailSender mail;
 
     private final ExecutorService pool = Executors.newFixedThreadPool(2);
     private final CountDownLatch release = new CountDownLatch(1);
@@ -110,28 +119,24 @@ class ExpiredPurgeTest {
     }
 
     @Test
-    @DisplayName("tokens de recuperação: as duas terminam e cada token novo fica")
+    @DisplayName("tokens de recuperação: a segunda nem espera, as duas terminam e cada token novo fica")
     void bothResetTokensAreKept() throws Exception {
         saveToken("vencido", now.minusDays(1));
 
-        race(hash -> {
-            tokens.deleteByExpiresAtBefore(now);
-            saveToken(hash, now.plusDays(1));
-        });
+        purgeWhileAnotherHolds(ExpiredRowsPurge.Table.PASSWORD_RESET_TOKENS, "password_reset_tokens",
+                hash -> saveToken(hash, now.plusDays(1)));
 
         assertThat(tokens.findAll()).extracting(PasswordResetToken::getTokenHash)
                 .containsExactlyInAnyOrder("primeira", "segunda");
     }
 
     @Test
-    @DisplayName("aparelhos conhecidos: as duas terminam e cada aparelho novo fica")
+    @DisplayName("aparelhos conhecidos: a segunda nem espera, as duas terminam e cada aparelho novo fica")
     void bothTrustedDevicesAreKept() throws Exception {
         saveDevice("vencido", now.minusDays(1));
 
-        race(hash -> {
-            devices.deleteByExpiresAtBefore(now);
-            saveDevice(hash, now.plusDays(1));
-        });
+        purgeWhileAnotherHolds(ExpiredRowsPurge.Table.TRUSTED_DEVICES, "trusted_devices",
+                hash -> saveDevice(hash, now.plusDays(1)));
 
         assertThat(devices.findAll()).extracting(TrustedDevice::getTokenHash)
                 .containsExactlyInAnyOrder("primeira", "segunda");
@@ -141,19 +146,9 @@ class ExpiredPurgeTest {
     @DisplayName("convites da casa: a segunda nem espera, as duas terminam e cada convite novo fica")
     void bothFamilyInvitesAreKept() throws Exception {
         saveInvite("vencido", now.minusDays(1));
-        CountDownLatch written = new CountDownLatch(1);
 
-        Future<?> first = pool.submit(() -> tx.executeWithoutResult(status -> {
-            purgeAndSaveInvite("primeira");
-            written.countDown();
-            await(release);
-        }));
-        await(written);
-        // a primeira ainda segura o vencido: a purga o deixa para ela
-        pool.submit(() -> tx.executeWithoutResult(status -> purgeAndSaveInvite("segunda")))
-                .get(PATIENCE_SECONDS, TimeUnit.SECONDS);
-        release.countDown();
-        first.get(PATIENCE_SECONDS, TimeUnit.SECONDS);
+        purgeWhileAnotherHolds(ExpiredRowsPurge.Table.FAMILY_INVITES, "family_invites",
+                hash -> saveInvite(hash, now.plusDays(1)));
 
         assertThat(invites.findAll()).extracting(FamilyInvite::getCodeHash)
                 .containsExactlyInAnyOrder("primeira", "segunda");
@@ -166,7 +161,7 @@ class ExpiredPurgeTest {
         saveDevice("vivo", now.plusDays(1));
         SessionVersionService sessions = new SessionVersionService(users, devices);
 
-        race(() -> devices.deleteByExpiresAtBefore(now), () -> sessions.revokeAll(user));
+        race(() -> deleteExpired("trusted_devices"), () -> sessions.revokeAll(user));
 
         assertThat(devices.findAll()).isEmpty();
         assertThat(users.findSessionVersionByEmail(user.getEmail())).contains(1);
@@ -178,7 +173,6 @@ class ExpiredPurgeTest {
         saveToken("anterior", now.plusDays(1));
 
         race(hash -> {
-            tokens.deleteByExpiresAtBefore(now);
             tokens.deleteByUserIdAndUsedAtIsNull(user.getId());
             saveToken(hash, now.plusDays(1));
         });
@@ -193,7 +187,6 @@ class ExpiredPurgeTest {
         saveInvite("anterior", now.plusDays(1));
 
         race(hash -> {
-            invites.deleteByExpiresAtBefore(now);
             invites.deleteByGroupIdAndUsedAtIsNull(group.getId());
             saveInvite(hash, now.plusDays(1));
         });
@@ -250,7 +243,7 @@ class ExpiredPurgeTest {
         saveInvite("vencido", now.minusDays(1));
         FamilyService family = familyService();
 
-        race(() -> invites.deleteByExpiresAtBefore(now), () -> family.delete(user.getEmail()));
+        race(() -> deleteExpired("family_invites"), () -> family.delete(user.getEmail()));
 
         assertThat(groups.findAll()).isEmpty();
         assertThat(members.findAll()).isEmpty();
@@ -261,10 +254,9 @@ class ExpiredPurgeTest {
     @DisplayName("aparelho esquecido enquanto a purga o tira: é o mesmo não encontrado")
     void forgettingAPurgedDeviceIsNotFound() {
         UUID device = saveDevice("vencido", now.minusDays(1)).getId();
-        TrustedDeviceService service = new TrustedDeviceService(users, devices, mock(EmailSender.class));
 
         assertThatThrownBy(() -> race(
-                () -> devices.deleteByExpiresAtBefore(now), () -> service.forget(user.getEmail(), device)))
+                () -> deleteExpired("trusted_devices"), () -> deviceService.forget(user.getEmail(), device)))
                 .hasCauseInstanceOf(ResourceNotFoundException.class);
 
         assertThat(devices.findAll()).isEmpty();
@@ -273,17 +265,46 @@ class ExpiredPurgeTest {
     @Test
     @DisplayName("aparelho conhecido entra enquanto se esquecem todos: o código é pedido, sem aviso")
     void aDeviceBeingForgottenIsNotTrusted() throws Exception {
-        EmailSender mail = mock(EmailSender.class);
-        TrustedDeviceService service = new TrustedDeviceService(users, devices, mail);
-        String secret = tx.execute(status -> service.remember(user, "celular", "200.1.2.3"));
+        String secret = deviceService.remember(user, "celular", "200.1.2.3");
         AtomicReference<Boolean> trusted = new AtomicReference<>();
 
-        race(() -> service.forgetAll(user.getEmail()), () -> trusted.set(service.isTrusted(user,
+        // sem transação em volta, como o login chama
+        raceAlone(() -> deviceService.forgetAll(user.getEmail()), () -> trusted.set(deviceService.isTrusted(user,
                 new TrustedDeviceService.DeviceHint(secret, "celular", "191.9.9.9"))));
 
         assertThat(trusted.get()).isFalse();
         assertThat(devices.findAll()).isEmpty();
         verifyNoInteractions(mail);
+    }
+
+    @Test
+    @DisplayName("o último uso do aparelho fica gravado mesmo quando o que vem depois falha")
+    void theLastUseIsKeptWhenWhatFollowsFails() {
+        String secret = deviceService.remember(user, "celular", "200.1.2.3");
+        jdbc.update("update trusted_devices set last_used_at = ?", now.minusDays(3));
+        // Error, e não Exception: o serviço engole a falha comum do aviso
+        doThrow(new NoClassDefFoundError("aviso")).when(mail).sendSecurityAlert(any(), any());
+
+        assertThatThrownBy(() -> deviceService.isTrusted(user,
+                new TrustedDeviceService.DeviceHint(secret, "celular", "191.9.9.9")))
+                .isInstanceOf(NoClassDefFoundError.class);
+
+        assertThat(devices.findAll()).singleElement()
+                .satisfies(device -> assertThat(device.getLastUsedAt()).isAfter(now.minusMinutes(1)));
+    }
+
+    @Test
+    @DisplayName("a purga confirma sozinha: a transação de quem chama desfeita não a desfaz")
+    void thePurgeIsConfirmedOnItsOwn() {
+        saveDevice("vencido", now.minusDays(1));
+        saveDevice("vivo", now.plusDays(1));
+
+        tx.executeWithoutResult(status -> {
+            expiredRows.purge(ExpiredRowsPurge.Table.TRUSTED_DEVICES);
+            status.setRollbackOnly();
+        });
+
+        assertThat(devices.findAll()).extracting(TrustedDevice::getTokenHash).containsExactly("vivo");
     }
 
     @Test
@@ -323,9 +344,7 @@ class ExpiredPurgeTest {
             User loaded = users.findById(user.getId()).orElseThrow();
             FamilyInvite loadedInvite = invites.findById(invite).orElseThrow();
             loaded.setName("Antes");
-            tokens.deleteByExpiresAtBefore(now);
-            devices.deleteByExpiresAtBefore(now);
-            invites.deleteByExpiresAtBefore(now);
+            for (ExpiredRowsPurge.Table table : ExpiredRowsPurge.Table.values()) expiredRows.purge(table);
             loadedInvite.setUsedAt(now);
         });
 
@@ -350,14 +369,14 @@ class ExpiredPurgeTest {
     }
 
     private FamilyService familyService() {
-        return new FamilyService(groups, members, invites, users, null, null, bankTransactions, null, tx);
+        return new FamilyService(groups, members, invites, users, null, null, bankTransactions, null, expiredRows, tx);
     }
 
     private PasswordService passwordService() {
         PasswordEncoder encoder = mock(PasswordEncoder.class);
         when(encoder.encode(any())).thenAnswer(call -> "hash de " + call.getArgument(0));
         return new PasswordService(users, tokens, encoder, mock(EmailSender.class),
-                new SessionVersionService(users, devices), transactionManager, "http://localhost",
+                new SessionVersionService(users, devices), expiredRows, transactionManager, "http://localhost",
                 Duration.ofMinutes(2));
     }
 
@@ -379,6 +398,11 @@ class ExpiredPurgeTest {
     }
 
     private void race(Runnable firstWork, Runnable secondWork) throws Exception {
+        raceAlone(firstWork, () -> tx.executeWithoutResult(status -> secondWork.run()));
+    }
+
+    /** A segunda sem transação em volta: ela abre as que precisar. */
+    private void raceAlone(Runnable firstWork, Runnable secondWork) throws Exception {
         CountDownLatch written = new CountDownLatch(1);
         Future<?> first = pool.submit(() -> tx.executeWithoutResult(status -> {
             firstWork.run();
@@ -386,7 +410,7 @@ class ExpiredPurgeTest {
             await(release);
         }));
         await(written);
-        Future<?> second = pool.submit(() -> tx.executeWithoutResult(status -> secondWork.run()));
+        Future<?> second = pool.submit(secondWork);
         waitUntilOneIsBlocked();
         release.countDown();
 
@@ -414,9 +438,28 @@ class ExpiredPurgeTest {
         }
     }
 
-    private void purgeAndSaveInvite(String hash) {
-        invites.deleteByExpiresAtBefore(now);
-        saveInvite(hash, now.plusDays(1));
+    /** A primeira segura o vencido apagado sem confirmar: a purga da segunda o deixa para ela. */
+    private void purgeWhileAnotherHolds(ExpiredRowsPurge.Table table, String tableName, Consumer<String> save)
+            throws Exception {
+        CountDownLatch written = new CountDownLatch(1);
+        Future<?> first = pool.submit(() -> tx.executeWithoutResult(status -> {
+            deleteExpired(tableName);
+            save.accept("primeira");
+            written.countDown();
+            await(release);
+        }));
+        await(written);
+        pool.submit(() -> {
+            expiredRows.purge(table);
+            save.accept("segunda");
+        }).get(PATIENCE_SECONDS, TimeUnit.SECONDS);
+        release.countDown();
+        first.get(PATIENCE_SECONDS, TimeUnit.SECONDS);
+    }
+
+    /** O que outra transação tira da tabela, na transação de quem chama, que segura as linhas. */
+    private void deleteExpired(String tableName) {
+        jdbc.update("delete from " + tableName + " where expires_at < ?", now);
     }
 
     private void saveToken(String hash, OffsetDateTime expiresAt) {

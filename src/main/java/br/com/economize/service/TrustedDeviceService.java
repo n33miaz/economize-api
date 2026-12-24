@@ -11,6 +11,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -52,6 +53,8 @@ public class TrustedDeviceService {
     private final UserRepository userRepository;
     private final TrustedDeviceRepository deviceRepository;
     private final EmailSender emailSender;
+    private final ExpiredRowsPurge expiredRows;
+    private final TransactionTemplate transaction;
     private final SecureRandom random = new SecureRandom();
 
     /** O que o cliente manda no login, ou nulo. */
@@ -97,11 +100,20 @@ public class TrustedDeviceService {
     /**
      * Lembra este aparelho e devolve o segredo — a ÚNICA vez que ele existe
      * fora do aparelho. No banco fica só o hash.
+     *
+     * <p>A purga dos vencidos vem antes, na transação dela: tira aparelhos de
+     * outras contas, e não pode segurá-los enquanto esta espera a própria.
      */
-    @Transactional
     public String remember(User user, String label, String ip) {
-        // Purga oportunista: sem job agendado, é aqui que os vencidos saem
-        deviceRepository.deleteByExpiresAtBefore(OffsetDateTime.now());
+        expiredRows.purge(ExpiredRowsPurge.Table.TRUSTED_DEVICES);
+        return transaction.execute(status -> save(user, label, ip));
+    }
+
+    private String save(User user, String label, String ip) {
+        // A conta antes do aparelho, como na exclusão da conta. Se ela foi
+        // excluída no meio, a resposta é a da conta que não existe
+        deviceRepository.lockOwner(user.getId())
+                .orElseThrow(() -> new IllegalArgumentException("Usuário não encontrado"));
 
         byte[] bytes = new byte[TOKEN_BYTES];
         random.nextBytes(bytes);

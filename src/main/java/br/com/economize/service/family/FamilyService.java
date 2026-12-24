@@ -15,6 +15,7 @@ import br.com.economize.repository.FamilyGroupRepository;
 import br.com.economize.repository.FamilyInviteRepository;
 import br.com.economize.repository.FamilyMemberRepository;
 import br.com.economize.repository.UserRepository;
+import br.com.economize.service.ExpiredRowsPurge;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -72,6 +73,7 @@ public class FamilyService {
     private final ConnectorAccountRepository connectorAccountRepository;
     private final BankTransactionRepository bankTransactionRepository;
     private final FamilyTransferService familyTransferService;
+    private final ExpiredRowsPurge expiredRows;
     private final TransactionTemplate transaction;
     private final SecureRandom secureRandom = new SecureRandom();
 
@@ -145,12 +147,12 @@ public class FamilyService {
      * Emite o convite. O código em claro sai daqui e de nenhum outro lugar: o
      * banco guarda só o hash, e o GET devolve o convite sem código.
      *
-     * <p>A purga oportunista dos vencidos (sem job agendado no projeto) vem antes,
-     * em transação própria: ela tira convites de outras casas, e segurá-los com
-     * esta casa travada faria duas casas esperarem uma pela outra.
+     * <p>A purga dos vencidos ({@link ExpiredRowsPurge}) vem antes, em transação
+     * própria: ela tira convites de outras casas, e segurá-los com esta casa
+     * travada faria duas casas esperarem uma pela outra.
      */
     public FamilyResponses.InviteInfo issueInvite(String email) {
-        inviteRepository.deleteByExpiresAtBefore(OffsetDateTime.now(ZoneOffset.UTC));
+        expiredRows.purge(ExpiredRowsPurge.Table.FAMILY_INVITES);
         return transaction.execute(status -> replaceInvite(email));
     }
 

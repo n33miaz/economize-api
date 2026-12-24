@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.boot.test.autoconfigure.orm.jpa.TestEntityManager;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.OffsetDateTime;
 import java.util.UUID;
@@ -43,15 +45,21 @@ class TrustedDeviceServiceTest {
     @Autowired
     private TrustedDeviceRepository deviceRepository;
 
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
     private TrustedDeviceService service;
     private EmailSender emailSender;
+    private ExpiredRowsPurge expiredRows;
     private User ana;
     private User bruno;
 
     @BeforeEach
     void setUp() {
         emailSender = mock(EmailSender.class);
-        service = new TrustedDeviceService(userRepository, deviceRepository, emailSender);
+        expiredRows = mock(ExpiredRowsPurge.class);
+        service = new TrustedDeviceService(userRepository, deviceRepository, emailSender, expiredRows,
+                new TransactionTemplate(transactionManager));
         ana = userRepository.save(User.builder()
                 .name("Ana").email("ana@example.com").password("x").build());
         bruno = userRepository.save(User.builder()
@@ -74,6 +82,27 @@ class TrustedDeviceServiceTest {
         entityManager.flush();
 
         assertThat(service.isTrusted(ana, hint(token))).isTrue();
+    }
+
+    @Test
+    @DisplayName("lembrar um aparelho é a hora de purgar os vencidos")
+    void rememberingPurgesTheExpiredDevices() {
+        service.remember(ana, "iPhone da Ana", null);
+
+        verify(expiredRows).purge(ExpiredRowsPurge.Table.TRUSTED_DEVICES);
+    }
+
+    @Test
+    @DisplayName("lembrar o aparelho de uma conta que já saiu é recusado como o de conta inexistente")
+    void rememberingForARemovedAccountIsRefused() {
+        userRepository.delete(bruno);
+        entityManager.flush();
+        entityManager.clear();
+
+        // o login responde a IllegalArgumentException com o 401 de sempre
+        assertThatThrownBy(() -> service.remember(bruno, "Note do Bruno", null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(deviceRepository.findAll()).isEmpty();
     }
 
     @Test

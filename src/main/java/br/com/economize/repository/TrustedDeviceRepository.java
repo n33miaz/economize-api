@@ -1,7 +1,9 @@
 package br.com.economize.repository;
 
 import br.com.economize.model.TrustedDevice;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -49,12 +51,13 @@ public interface TrustedDeviceRepository extends JpaRepository<TrustedDevice, UU
     void deleteAllByUserId(@Param("userId") UUID userId);
 
     /**
-     * Purga oportunista dos vencidos. Sem job agendado no projeto, é na hora de
-     * lembrar um aparelho novo que os expirados saem da tabela — do mesmo jeito
-     * que os tokens de recuperação de senha, e com um DELETE só: duas purgas ao
-     * mesmo tempo terminam as duas.
+     * A conta antes dos aparelhos dela, a mesma ordem da exclusão da conta: trava
+     * a linha de {@code users} até o fim da transação ({@code for no key update}
+     * no Postgres, mais forte que a trava que o INSERT pede pela FK).
+     *
+     * @return vazio se a conta foi excluída enquanto se esperava
      */
-    @Modifying
-    @Query("delete from TrustedDevice d where d.expiresAt < :cutoff")
-    void deleteByExpiresAtBefore(@Param("cutoff") OffsetDateTime cutoff);
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select u.id from User u where u.id = :userId")
+    Optional<UUID> lockOwner(@Param("userId") UUID userId);
 }

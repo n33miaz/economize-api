@@ -1,7 +1,9 @@
 package br.com.economize.repository;
 
 import br.com.economize.model.PasswordResetToken;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -25,14 +27,19 @@ public interface PasswordResetTokenRepository extends JpaRepository<PasswordRese
             + "where t.id = :id and t.usedAt is null and t.expiresAt > :now")
     int claim(@Param("id") UUID id, @Param("now") OffsetDateTime now);
 
-    // Um DELETE só, sem carregar as linhas, aqui e na purga: dois pedidos ao
-    // mesmo tempo terminam os dois, e o que chega depois apenas não encontra
-    // mais o que apagar
+    // A conta antes dos tokens dela, a mesma ordem da exclusão da conta: trava a
+    // linha de users até o fim da transação. É o "for no key update" do Postgres,
+    // mais forte que a trava que o INSERT do token pede pela FK, e não segura as
+    // outras escritas que só referenciam a conta. Vazio = a conta foi excluída
+    // enquanto se esperava
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select u.id from User u where u.id = :userId")
+    Optional<UUID> lockOwner(@Param("userId") UUID userId);
+
+    // Um DELETE só, sem carregar as linhas: dois pedidos ao mesmo tempo terminam
+    // os dois, e o que chega depois apenas não encontra mais o que apagar. Vem
+    // depois de lockOwner. A purga dos vencidos de todos é do ExpiredRowsPurge
     @Modifying
     @Query("delete from PasswordResetToken t where t.user.id = :userId and t.usedAt is null")
     void deleteByUserIdAndUsedAtIsNull(@Param("userId") UUID userId);
-
-    @Modifying
-    @Query("delete from PasswordResetToken t where t.expiresAt < :cutoff")
-    void deleteByExpiresAtBefore(@Param("cutoff") OffsetDateTime cutoff);
 }

@@ -20,18 +20,31 @@ import br.com.economize.repository.PasswordResetTokenRepository;
 import br.com.economize.repository.TrustedDeviceRepository;
 import br.com.economize.repository.UserMfaRepository;
 import br.com.economize.security.SessionVersionService;
+import br.com.economize.service.ExpiredRowsPurge;
+import br.com.economize.service.MfaService;
 import br.com.economize.service.PasswordService;
 import br.com.economize.service.TrustedDeviceService;
+import br.com.economize.service.connector.pluggy.PluggyItemRevoker;
 import br.com.economize.service.family.FamilyService;
 import br.com.economize.service.family.FamilyTransferService;
 import br.com.economize.service.family.InviteCode;
 import br.com.economize.service.mail.EmailSender;
 import br.com.economize.service.privacy.AccountDataEraser;
+import br.com.economize.service.privacy.AccountPrivacyService;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.util.ReflectionTestUtils;
+import reactor.core.scheduler.Schedulers;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -47,14 +60,18 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -95,6 +112,9 @@ class ExpiredPurgePostgresIT extends PostgresIntegrationBase {
     @Autowired
     private AccountDataEraser eraser;
 
+    @Autowired
+    private EntityManager entityManager;
+
     private final OffsetDateTime now = OffsetDateTime.now();
     private final ExecutorService pool = Executors.newCachedThreadPool();
 
@@ -104,23 +124,25 @@ class ExpiredPurgePostgresIT extends PostgresIntegrationBase {
     }
 
     @Test
-    @DisplayName("Tokens de recuperação: as duas terminam e cada token novo fica")
+    @DisplayName("Tokens de recuperação: a segunda nem espera, as duas terminam e cada token novo fica")
     void bothResetTokensAreKept() throws Exception {
         User user = novoUsuario();
         saveToken(user, now.minusDays(1));
 
-        List<UUID> created = comTravaSegura(() -> purgeAndSaveToken(user), () -> purgeAndSaveToken(user));
+        List<UUID> created = purgeWhileAnotherHolds(ExpiredRowsPurge.Table.PASSWORD_RESET_TOKENS,
+                "password_reset_tokens", "user_id", user, () -> saveToken(user, now.plusDays(1)));
 
         assertThat(idsOf("password_reset_tokens", "user_id", user)).containsExactlyInAnyOrderElementsOf(created);
     }
 
     @Test
-    @DisplayName("Aparelhos conhecidos: as duas terminam e cada aparelho novo fica")
+    @DisplayName("Aparelhos conhecidos: a segunda nem espera, as duas terminam e cada aparelho novo fica")
     void bothTrustedDevicesAreKept() throws Exception {
         User user = novoUsuario();
         saveDevice(user, now.minusDays(1));
 
-        List<UUID> created = comTravaSegura(() -> purgeAndSaveDevice(user), () -> purgeAndSaveDevice(user));
+        List<UUID> created = purgeWhileAnotherHolds(ExpiredRowsPurge.Table.TRUSTED_DEVICES,
+                "trusted_devices", "user_id", user, () -> saveDevice(user, now.plusDays(1)));
 
         assertThat(idsOf("trusted_devices", "user_id", user)).containsExactlyInAnyOrderElementsOf(created);
     }
@@ -132,23 +154,10 @@ class ExpiredPurgePostgresIT extends PostgresIntegrationBase {
         FamilyGroup group = newHouse(user);
         saveInvite(user, group, now.minusDays(1));
 
-        CountDownLatch written = new CountDownLatch(1);
-        CountDownLatch confirm = new CountDownLatch(1);
+        List<UUID> created = purgeWhileAnotherHolds(ExpiredRowsPurge.Table.FAMILY_INVITES,
+                "family_invites", "created_by", user, () -> saveInvite(user, group, now.plusDays(1)));
 
-        Future<UUID> first = pool.submit(() -> tx.execute(s -> {
-            UUID created = purgeAndSaveInvite(user, group);
-            written.countDown();
-            hold(confirm);
-            return created;
-        }));
-        hold(written);
-        // a primeira ainda segura o vencido: a purga o deixa para ela
-        UUID second = pool.submit(() -> tx.execute(s -> purgeAndSaveInvite(user, group)))
-                .get(ESPERA_SEGUNDOS, TimeUnit.SECONDS);
-        confirm.countDown();
-        UUID held = first.get(ESPERA_SEGUNDOS, TimeUnit.SECONDS);
-
-        assertThat(idsOf("family_invites", "created_by", user)).containsExactlyInAnyOrder(held, second);
+        assertThat(idsOf("family_invites", "created_by", user)).containsExactlyInAnyOrderElementsOf(created);
     }
 
     @Test
@@ -160,7 +169,7 @@ class ExpiredPurgePostgresIT extends PostgresIntegrationBase {
         SessionVersionService sessions = new SessionVersionService(userRepository, devices);
 
         comTravaSegura(() -> {
-            devices.deleteByExpiresAtBefore(now);
+            deleteExpired("trusted_devices", "user_id", user);
             return true;
         }, () -> {
             sessions.revokeAll(user);
@@ -245,7 +254,7 @@ class ExpiredPurgePostgresIT extends PostgresIntegrationBase {
         saveInvite(user, group, now.minusDays(1));
 
         comTravaSegura(() -> {
-            invites.deleteByExpiresAtBefore(now);
+            deleteExpired("family_invites", "created_by", user);
             return true;
         }, () -> undo(user));
 
@@ -257,10 +266,10 @@ class ExpiredPurgePostgresIT extends PostgresIntegrationBase {
     void forgettingAPurgedDeviceIsNotFound() {
         User user = novoUsuario();
         UUID device = saveDevice(user, now.minusDays(1));
-        TrustedDeviceService service = new TrustedDeviceService(userRepository, devices, mock(EmailSender.class));
+        TrustedDeviceService service = deviceService(mock(EmailSender.class));
 
         assertThatThrownBy(() -> comTravaSegura(() -> {
-            devices.deleteByExpiresAtBefore(now);
+            deleteExpired("trusted_devices", "user_id", user);
             return true;
         }, () -> {
             service.forget(user.getEmail(), device);
@@ -275,15 +284,21 @@ class ExpiredPurgePostgresIT extends PostgresIntegrationBase {
     void aDeviceBeingForgottenIsNotTrusted() throws Exception {
         User user = novoUsuario();
         EmailSender mail = mock(EmailSender.class);
-        TrustedDeviceService service = new TrustedDeviceService(userRepository, devices, mail);
-        String secret = tx.execute(s -> service.remember(user, "celular", "200.1.2.3"));
+        TrustedDeviceService service = deviceService(mail);
+        String secret = service.remember(user, "celular", "200.1.2.3");
+        AtomicReference<Boolean> trusted = new AtomicReference<>();
+        AtomicReference<Future<?>> signIn = new AtomicReference<>();
 
-        List<Boolean> answers = comTravaSegura(() -> {
+        tx.executeWithoutResult(s -> {
             service.forgetAll(user.getEmail());
-            return true;
-        }, () -> service.isTrusted(user, new TrustedDeviceService.DeviceHint(secret, "celular", "191.9.9.9")));
+            // sem transação em volta, como o login chama
+            signIn.set(startUntilItWaitsOrEnds(() -> trusted.set(service.isTrusted(user,
+                    new TrustedDeviceService.DeviceHint(secret, "celular", "191.9.9.9")))));
+            assertThat(signIn.get().isDone()).as("o login espera o esquecimento").isFalse();
+        });
+        finish(signIn.get());
 
-        assertThat(answers.get(1)).isFalse();
+        assertThat(trusted.get()).isFalse();
         assertThat(idsOf("trusted_devices", "user_id", user)).isEmpty();
         verifyNoInteractions(mail);
     }
@@ -501,7 +516,134 @@ class ExpiredPurgePostgresIT extends PostgresIntegrationBase {
         assertThat(idsOf("family_invites", "created_by", issuing)).hasSize(1);
     }
 
+    // --- a ordem das travas: a conta, depois as linhas dela ---
+
+    @Test
+    @DisplayName("Senha nova pedida com a conta sendo excluída: a exclusão termina e o pedido é o de conta inexistente")
+    void theAccountDeletionWinsOverIssuingAResetToken() throws Exception {
+        User user = novoUsuario();
+        saveToken(user, now.plusDays(1));
+        EmailSender mail = mock(EmailSender.class);
+        PasswordService passwords = passwordService(tokens, mail);
+        AtomicReference<Future<?>> request = new AtomicReference<>();
+
+        List<String> logged = loggedBy(PasswordService.class, () -> {
+            deleteAccount(user, () -> request.set(startUntilItWaitsOrEnds(
+                    () -> passwords.forgotPassword(user.getEmail()))));
+            finish(request.get());
+        });
+        List<String> loggedForNobody = loggedBy(PasswordService.class,
+                () -> passwords.forgotPassword(user.getEmail()));
+
+        assertThat(logged).isEqualTo(loggedForNobody);
+        verifyNoInteractions(mail);
+        assertAccountIsGone(user);
+    }
+
+    @Test
+    @DisplayName("Conta excluída com um pedido de senha nova no meio: os dois terminam e nada fica")
+    void issuingAResetTokenAndTheAccountDeletionFinish() throws Exception {
+        User user = novoUsuario();
+        saveToken(user, now.plusDays(1));
+        EmailSender mail = mock(EmailSender.class);
+        AtomicReference<Future<?>> deletion = new AtomicReference<>();
+        PasswordResetTokenRepository paused = mock(PasswordResetTokenRepository.class, delegatesTo(tokens));
+        doAnswer(call -> {
+            tokens.deleteByUserIdAndUsedAtIsNull(call.getArgument(0));
+            deletion.set(startUntilItWaitsOrEnds(() -> deleteAccount(user, () -> {
+            })));
+            return null;
+        }).when(paused).deleteByUserIdAndUsedAtIsNull(any());
+
+        passwordService(paused, mail).forgotPassword(user.getEmail());
+        finish(deletion.get());
+
+        verify(mail).sendPasswordResetEmail(eq(user.getEmail()), anyString());
+        assertAccountIsGone(user);
+    }
+
+    @Test
+    @DisplayName("Aparelho lembrado com a conta sendo excluída: a exclusão termina e a resposta é a de conta inexistente")
+    void theAccountDeletionWinsOverRememberingADevice() throws Exception {
+        User user = novoUsuario();
+        saveDevice(user, now.minusDays(1));
+        TrustedDeviceService service = deviceService(mock(EmailSender.class));
+        AtomicReference<Future<?>> remembering = new AtomicReference<>();
+
+        deleteAccount(user, () -> remembering.set(startUntilItWaitsOrEnds(
+                () -> service.remember(user, "celular", "200.1.2.3"))));
+
+        // o login responde a IllegalArgumentException com o mesmo 401 da conta inexistente
+        assertThatThrownBy(() -> finish(remembering.get())).hasCauseInstanceOf(IllegalArgumentException.class);
+        assertAccountIsGone(user);
+    }
+
+    /**
+     * Quem esquece os aparelhos já travou o segundo vencido; a purga de outra
+     * conta chega ao primeiro antes dele e esbarraria no segundo.
+     */
+    @Test
+    @DisplayName("Dois vencidos de uma conta tirados por ela e pela purga de outra: as duas terminam")
+    void forgettingDevicesWhileAnotherAccountPurges() throws Exception {
+        User user = novoUsuario();
+        User other = novoUsuario();
+        saveDevice(user, now.minusDays(2));
+        UUID last = saveDevice(user, now.minusDays(1));
+        TrustedDeviceService service = deviceService(mock(EmailSender.class));
+        AtomicReference<Future<?>> remembering = new AtomicReference<>();
+
+        tx.executeWithoutResult(s -> {
+            jdbc.queryForList("select id from trusted_devices where id = ? for update", UUID.class, last);
+            remembering.set(startUntilItWaitsOrEnds(() -> service.remember(other, "celular", "200.1.2.3")));
+            service.forgetAll(user.getEmail());
+        });
+        finish(remembering.get());
+
+        assertThat(idsOf("trusted_devices", "user_id", user)).isEmpty();
+        assertThat(idsOf("trusted_devices", "user_id", other)).hasSize(1);
+    }
+
     // --- apoio ---
+
+    /** A exclusão de verdade, com uma pausa assim que a linha da conta é travada. */
+    private void deleteAccount(User user, Runnable pause) {
+        SessionVersionService sessions = mock(SessionVersionService.class);
+        doAnswer(call -> {
+            pause.run();
+            new SessionVersionService(userRepository, devices).revokeAll(call.getArgument(0));
+            return null;
+        }).when(sessions).revokeAll(any());
+        PasswordEncoder encoder = mock(PasswordEncoder.class);
+        when(encoder.matches(any(), any())).thenReturn(true);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<PluggyItemRevoker> noConnector = mock(ObjectProvider.class);
+        new AccountPrivacyService(userRepository, encoder, mock(MfaService.class), sessions, eraser,
+                new NamedParameterJdbcTemplate(jdbc), entityManager, tx.getTransactionManager(), noConnector)
+                .deleteAccount(user.getEmail(), "senha", null);
+    }
+
+    private void assertAccountIsGone(User user) {
+        assertThat(userRepository.findById(user.getId())).isEmpty();
+        assertThat(idsOf("password_reset_tokens", "user_id", user)).isEmpty();
+        assertThat(idsOf("trusted_devices", "user_id", user)).isEmpty();
+    }
+
+    private interface Work {
+        void run() throws Exception;
+    }
+
+    private static List<String> loggedBy(Class<?> source, Work work) throws Exception {
+        Logger logger = (Logger) LoggerFactory.getLogger(source);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            work.run();
+        } finally {
+            logger.detachAppender(appender);
+        }
+        return appender.list.stream().map(Object::toString).toList();
+    }
 
     private void assertOnlyTheLastIssuedInviteIsLive(User user) throws Exception {
         FamilyService family = familyService();
@@ -517,8 +659,13 @@ class ExpiredPurgePostgresIT extends PostgresIntegrationBase {
     }
 
     private FamilyService familyService(FamilyGroupRepository houses, FamilyInviteRepository codes) {
+        return familyService(houses, codes, purge());
+    }
+
+    private FamilyService familyService(FamilyGroupRepository houses, FamilyInviteRepository codes,
+                                        ExpiredRowsPurge expiredRows) {
         return new FamilyService(houses, members, codes, userRepository, null, null, bankTransactions,
-                mock(FamilyTransferService.class), tx);
+                mock(FamilyTransferService.class), expiredRows, tx);
     }
 
     /** O serviço de verdade, com uma pausa assim que a casa é travada. */
@@ -546,15 +693,15 @@ class ExpiredPurgePostgresIT extends PostgresIntegrationBase {
     /** Emite e, logo depois da purga dos vencidos, começa a outra operação. A casa pode já não existir. */
     private void issueAgainst(User user, Runnable other) throws Exception {
         AtomicReference<Future<?>> running = new AtomicReference<>();
-        FamilyInviteRepository paused = mock(FamilyInviteRepository.class, delegatesTo(invites));
+        ExpiredRowsPurge paused = mock(ExpiredRowsPurge.class);
         doAnswer(call -> {
-            invites.deleteByExpiresAtBefore(call.getArgument(0));
+            purge().purge(call.getArgument(0));
             running.set(startUntilItWaitsOrEnds(other));
             return null;
-        }).when(paused).deleteByExpiresAtBefore(any());
+        }).when(paused).purge(any());
 
         try {
-            issue(familyService(groups, paused), user);
+            issue(familyService(groups, invites, paused), user);
         } catch (ResourceNotFoundException | IllegalArgumentException houseIsGone) {
             // a outra terminou antes: não há mais casa, ou conta, para convidar
         }
@@ -611,12 +758,23 @@ class ExpiredPurgePostgresIT extends PostgresIntegrationBase {
         return jdbc.queryForList("select user_id from family_members where group_id = ?", UUID.class, group.getId());
     }
 
+    private TrustedDeviceService deviceService(EmailSender mail) {
+        return new TrustedDeviceService(userRepository, devices, mail, purge(), tx);
+    }
+
     private PasswordService passwordService() {
+        return passwordService(tokens, mock(EmailSender.class));
+    }
+
+    private PasswordService passwordService(PasswordResetTokenRepository tokens, EmailSender mail) {
         PasswordEncoder encoder = mock(PasswordEncoder.class);
         when(encoder.encode(any())).thenAnswer(call -> "hash de " + call.getArgument(0));
-        return new PasswordService(userRepository, tokens, encoder, mock(EmailSender.class),
-                new SessionVersionService(userRepository, devices), tx.getTransactionManager(), "http://localhost",
-                Duration.ofMinutes(2));
+        PasswordService service = new PasswordService(userRepository, tokens, encoder, mail,
+                new SessionVersionService(userRepository, devices), purge(), tx.getTransactionManager(),
+                "http://localhost", Duration.ofMinutes(2));
+        // na própria thread, para o teste saber quando o pedido terminou
+        ReflectionTestUtils.setField(service, "recoveries", Schedulers.immediate());
+        return service;
     }
 
     private String passwordOf(User user) {
@@ -648,13 +806,11 @@ class ExpiredPurgePostgresIT extends PostgresIntegrationBase {
     }
 
     private UUID replaceToken(User user) {
-        tokens.deleteByExpiresAtBefore(now);
         tokens.deleteByUserIdAndUsedAtIsNull(user.getId());
         return saveToken(user, now.plusDays(1));
     }
 
     private UUID replaceInvite(User user, FamilyGroup group) {
-        invites.deleteByExpiresAtBefore(now);
         invites.deleteByGroupIdAndUsedAtIsNull(group.getId());
         return saveInvite(user, group, now.plusDays(1));
     }
@@ -671,19 +827,41 @@ class ExpiredPurgePostgresIT extends PostgresIntegrationBase {
         return true;
     }
 
-    private UUID purgeAndSaveToken(User user) {
-        tokens.deleteByExpiresAtBefore(now);
-        return saveToken(user, now.plusDays(1));
+    /**
+     * A primeira transação segura o vencido da conta apagado e sem confirmar; a
+     * purga da segunda tem de terminar enquanto isso, e o deixa para ela.
+     */
+    private List<UUID> purgeWhileAnotherHolds(ExpiredRowsPurge.Table table, String tableName, String ownerColumn,
+                                              User user, Supplier<UUID> save) throws Exception {
+        CountDownLatch written = new CountDownLatch(1);
+        CountDownLatch confirm = new CountDownLatch(1);
+        Future<UUID> first = pool.submit(() -> tx.execute(s -> {
+            deleteExpired(tableName, ownerColumn, user);
+            UUID created = save.get();
+            written.countDown();
+            hold(confirm);
+            return created;
+        }));
+        hold(written);
+        try {
+            Future<?> purge = startUntilItWaitsOrEnds(() -> purge().purge(table));
+            assertThat(purge.isDone()).as("a purga não espera a linha travada").isTrue();
+            finish(purge);
+            UUID second = save.get();
+            confirm.countDown();
+            return List.of(first.get(ESPERA_SEGUNDOS, TimeUnit.SECONDS), second);
+        } finally {
+            confirm.countDown();
+        }
     }
 
-    private UUID purgeAndSaveDevice(User user) {
-        devices.deleteByExpiresAtBefore(now);
-        return saveDevice(user, now.plusDays(1));
+    /** O que outra transação tira da tabela, na transação de quem chama, que segura as linhas. */
+    private void deleteExpired(String table, String ownerColumn, User user) {
+        jdbc.update("delete from " + table + " where " + ownerColumn + " = ? and expires_at < ?", user.getId(), now);
     }
 
-    private UUID purgeAndSaveInvite(User user, FamilyGroup group) {
-        invites.deleteByExpiresAtBefore(now);
-        return saveInvite(user, group, now.plusDays(1));
+    private ExpiredRowsPurge purge() {
+        return new ExpiredRowsPurge(jdbc, tx.getTransactionManager());
     }
 
     private UUID saveToken(User user, OffsetDateTime expiresAt) {
