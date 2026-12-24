@@ -11,6 +11,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.temporal.ChronoUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -89,6 +90,9 @@ public class RefundReconciliationService {
      */
     static final long JANELA_NOMEADA_DIAS = 45;
 
+    /** Casas da coluna de valor: a fração abatida é arredondada uma vez, para elas. */
+    private static final int CASAS_DO_VALOR = 4;
+
     /**
      * O nome da compra dentro da descrição do estorno.
      *
@@ -130,7 +134,8 @@ public class RefundReconciliationService {
         // Agrupa por valor ABSOLUTO: as duas pernas de um estorno têm o mesmo
         // valor e sinais opostos. stripTrailingZeros pelo mesmo motivo da
         // varredura de duplicatas — 4.0000 e 4.00 são o mesmo dinheiro e
-        // chaves diferentes num BigDecimal.
+        // chaves diferentes num BigDecimal. É só o índice da última passada:
+        // quem diz se um crédito devolve uma compra é sempre o compara()
         Map<BigDecimal, List<BankTransaction>> porValor = new LinkedHashMap<>();
         for (BankTransaction tx : todas) {
             // Linha que ja saiu das somas nao precisa de um segundo motivo para
@@ -149,54 +154,48 @@ public class RefundReconciliationService {
         // passada enxergariam, os dois, a compra inteira
         Map<UUID, BigDecimal> abatidoAgora = new HashMap<>();
 
+        // Os créditos já ligados a cada compra, por varreduras anteriores ou
+        // por esta: é deles que sai quanto do valor ORIGINAL dela já voltou
+        Map<UUID, List<BankTransaction>> devolucoes = new HashMap<>();
+        for (BankTransaction tx : todas) {
+            if (tx.getRefundOfId() == null) continue;
+            devolucoes.computeIfAbsent(tx.getRefundOfId(), k -> new ArrayList<>()).add(tx);
+        }
+
         // EC-236: primeiro os que NOMEIAM a compra. Vêm antes porque o nome é
         // prova mais forte que a coincidência de valor — deixá-los para o
         // pareamento por valor arriscaria casar o crédito com outra compra do
         // mesmo preço que por acaso esteja mais perto no tempo.
+        //
+        // Entre eles, primeiro os de valor original IGUAL ao da compra citada:
+        // esses dizem QUAL compra voltou. Os créditos vêm do mais novo para o
+        // mais velho, e um parcial mais novo tomaria a compra de um exato
         Set<UUID> consumidos = new HashSet<>();
-        for (BankTransaction credito : todas) {
-            if (credito.getAmount().signum() <= 0) continue;
-            if (foraDaVarredura(credito) && !aguardaCompra(credito)) continue;
-            String nome = nomeDaCompraCitada(credito.getDescription());
-            if (nome == null) continue;
+        for (boolean soExatas : new boolean[]{true, false}) {
+            for (BankTransaction credito : todas) {
+                if (credito.getAmount().signum() <= 0 || consumidos.contains(credito.getId())) continue;
+                if (soExatas && !temOriginal(credito)) continue;
+                if (foraDaVarredura(credito) && !aguardaCompra(credito)) continue;
+                String nome = nomeDaCompraCitada(credito.getDescription());
+                if (nome == null) continue;
 
-            BankTransaction compra = null;
-            boolean compraExata = false;
-            for (BankTransaction candidata : todas) {
-                if (foraDaVarredura(candidata) || candidata.getAmount().signum() >= 0) continue;
-                if (consumidos.contains(candidata.getId())) continue;
-                // Compra que já voltou inteira não tem mais o que devolver: o
-                // crédito seguinte não é dela, e cai no caminho de sempre do
-                // estorno que não acha a compra
-                if (restante(candidata, abatidoAgora).signum() <= 0) continue;
-                if (candidata.getDate().isAfter(credito.getDate())) continue;
-                if (Math.abs(ChronoUnit.DAYS.between(credito.getDate().toLocalDate(),
-                        candidata.getDate().toLocalDate())) > JANELA_NOMEADA_DIAS) continue;
-                if (!CounterpartyMatcher.normalize(candidata.getDescription())
-                        .contains(CounterpartyMatcher.normalize(nome))) continue;
-                // O mesmo valor na moeda da compra diz QUAL delas voltou. Sem
-                // ele, a compra mais RECENTE que ainda cabe: quem compra duas
-                // vezes na mesma loja recebe de volta a compra mais próxima
-                boolean exata = mesmoValorOriginal(credito, candidata) && mesmaConta(credito, candidata);
-                if (compra == null || (exata && !compraExata)
-                        || (exata == compraExata && candidata.getDate().isAfter(compra.getDate()))) {
-                    compra = candidata;
-                    compraExata = exata;
-                }
-            }
-            if (compra == null) continue;
-
-            // Mesmo dinheiro na moeda da compra é estorno INTEIRO, qualquer que
-            // seja a cotação de cada dia
-            int comparacao = mesmoValorOriginal(credito, compra)
-                    ? 0 : credito.getAmount().compareTo(compra.getAmount().abs());
-            if (comparacao > 0) {
+                Citada citada = compraCitada(credito, nome, todas, consumidos, abatidoAgora);
+                if (citada == null || (soExatas && !citada.exata())) continue;
+                Comparacao comparacao = citada.comparacao();
                 // Crédito MAIOR que a compra citada: não é o estorno dela.
                 // Marcar aqui somaria errado nas duas pontas
-                continue;
-            }
-            BigDecimal resta = restante(compra, abatidoAgora);
-            if (comparacao < 0 || resta.compareTo(compra.getAmount().abs()) < 0) {
+                if (comparacao.relacao() == Relacao.OUTRA_COMPRA) continue;
+
+                BankTransaction compra = citada.compra();
+                BigDecimal resta = restante(compra, abatidoAgora);
+                if (comparacao.relacao() == Relacao.INTEIRO
+                        && resta.compareTo(compra.getAmount().abs()) == 0) {
+                    consumidos.add(compra.getId());
+                    consumidos.add(credito.getId());
+                    pares.add(parInteiro(user, compra, credito));
+                    continue;
+                }
+
                 // PARCIAL — devolveram parte. Até 17/09/2026 era só reportado:
                 // marcar o crédito sozinho tiraria os R$ 18,50 da receita e
                 // deixaria a compra inteira na despesa. O dono decidiu o
@@ -217,36 +216,44 @@ public class RefundReconciliationService {
                 // Ligado, e não solto: crédito marcado sem vínculo é o que a
                 // varredura trata como "ainda procurando a compra", e ele
                 // voltaria a ser pareado e relatado a cada passada.
-                BigDecimal abate = credito.getAmount().min(resta);
-                BigDecimal excedente = credito.getAmount().subtract(abate);
+                List<BankTransaction> ligados =
+                        devolucoes.computeIfAbsent(compra.getId(), k -> new ArrayList<>());
+                BigDecimal parte = comparacao.parte();
+                // Com este crédito voltou o original inteiro: nada da compra
+                // continua contando, nem a sobra do arredondamento das frações
+                if (comparacao.pelosOriginais() && completaOOriginal(credito, compra, ligados)) {
+                    parte = parte.max(resta);
+                }
+                BigDecimal abate = parte.min(resta);
+                BigDecimal excedente = parte.subtract(abate);
                 if (excedente.signum() > 0) {
+                    excedente = credito.getAmount().subtract(abate).max(BigDecimal.ZERO);
                     log.warn("Estorno maior que o que restava da compra: crédito {} de {}, "
                                     + "abatido {}, excedente {} fora das somas, compra {}, user={}",
                             credito.getId(), credito.getAmount(), abate, excedente,
                             compra.getId(), user.getId());
+                } else {
+                    relataCotacao(user, compra, credito, abate);
                 }
                 parciais.add(new Partial(compra.getId(), credito.getId(),
                         abate, compra.getAmount().abs(),
                         compra.getDescription(), credito.getDescription(), excedente));
                 consumidos.add(credito.getId());
                 abatidoAgora.merge(compra.getId(), abate, BigDecimal::add);
-                continue;
+                ligados.add(credito);
             }
-
-            consumidos.add(compra.getId());
-            consumidos.add(credito.getId());
-            pares.add(parInteiro(user, compra, credito));
         }
 
         // Depois, os que não nomeiam mas têm o mesmo valor na moeda da compra:
         // os convertidos podem diferir, e o agrupamento abaixo não os juntaria
         for (BankTransaction credito : todas) {
-            if (credito.getAmount().signum() <= 0 || credito.getOriginalAmount() == null) continue;
+            if (credito.getAmount().signum() <= 0 || !temOriginal(credito)) continue;
             if (foraDaVarredura(credito) && !aguardaCompra(credito)) continue;
             if (consumidos.contains(credito.getId()) || !pareceEstorno(credito)) continue;
             for (BankTransaction candidata : todas) {
-                if (foraDaVarredura(candidata) || consumidos.contains(candidata.getId())) continue;
-                if (!mesmoValorOriginal(credito, candidata)
+                if (foraDaVarredura(candidata) || candidata.getAmount().signum() >= 0) continue;
+                if (consumidos.contains(candidata.getId())) continue;
+                if (!compara(credito, candidata).exata()
                         || !cabeNoParPorValor(credito, candidata, abatidoAgora)) continue;
                 consumidos.add(candidata.getId());
                 consumidos.add(credito.getId());
@@ -265,7 +272,10 @@ public class RefundReconciliationService {
                 BankTransaction compra = null;
                 for (BankTransaction candidata : compras) {
                     if (consumidos.contains(candidata.getId())) continue;
-                    if (cabeNoParPorValor(credito, candidata, abatidoAgora)) {
+                    // Convertidos iguais não bastam quando os originais dizem
+                    // que são dinheiros diferentes
+                    if (compara(credito, candidata).relacao() == Relacao.INTEIRO
+                            && cabeNoParPorValor(credito, candidata, abatidoAgora)) {
                         compra = candidata;
                         break;
                     }
@@ -331,27 +341,122 @@ public class RefundReconciliationService {
      */
     private static Pair parInteiro(User user, BankTransaction compra, BankTransaction credito) {
         BigDecimal valor = compra.getAmount().abs();
-        BigDecimal diferenca = credito.getAmount().subtract(valor);
-        if (diferenca.signum() != 0) {
-            log.warn("Estorno inteiro em outra moeda: crédito {} de {}, compra {} de {}, "
-                            + "diferença de cotação {} fora das somas, user={}",
-                    credito.getId(), credito.getAmount(), compra.getId(), valor, diferenca, user.getId());
-        }
+        relataCotacao(user, compra, credito, valor);
         return new Pair(compra.getId(), credito.getId(), valor,
                 compra.getDate().toLocalDate().toString(),
                 credito.getDate().toLocalDate().toString(),
                 compra.getDescription(), credito.getDescription());
     }
 
+    /** Diz no log o que o crédito trouxe a mais, ou a menos, só por ser de outro dia. */
+    private static void relataCotacao(User user, BankTransaction compra, BankTransaction credito,
+                                      BigDecimal devolvido) {
+        BigDecimal diferenca = credito.getAmount().subtract(devolvido);
+        if (diferenca.signum() == 0) return;
+        log.warn("Estorno em outra moeda: crédito {} de {}, devolvido {} da compra {}, "
+                        + "diferença de cotação {} fora das somas, user={}",
+                credito.getId(), credito.getAmount(), devolvido, compra.getId(), diferenca, user.getId());
+    }
+
+    /** O que um crédito é de uma compra. */
+    private enum Relacao { INTEIRO, PARCIAL, OUTRA_COMPRA }
+
     /**
-     * As duas linhas são o mesmo dinheiro na moeda da compra: mesma moeda,
-     * valores originais iguais e opostos. Linha sem valor original nunca é.
+     * @param parte          quanto da compra o crédito devolve, na moeda da conta
+     *                       e antes do teto; zero quando ele é de outra compra
+     * @param pelosOriginais a resposta veio dos valores originais, e não dos
+     *                       convertidos
      */
-    private static boolean mesmoValorOriginal(BankTransaction credito, BankTransaction compra) {
-        return credito.getOriginalAmount() != null && compra.getOriginalAmount() != null
-                && credito.getOriginalCurrency() != null
-                && credito.getOriginalCurrency().equals(compra.getOriginalCurrency())
-                && credito.getOriginalAmount().compareTo(compra.getOriginalAmount().negate()) == 0;
+    private record Comparacao(Relacao relacao, BigDecimal parte, boolean pelosOriginais) {
+
+        /** Mesmo dinheiro na moeda da compra: diz QUAL compra voltou. */
+        boolean exata() {
+            return pelosOriginais && relacao == Relacao.INTEIRO;
+        }
+    }
+
+    /**
+     * O crédito devolve esta compra, e quanto dela? É o ÚNICO lugar que compara
+     * os valores dos dois.
+     *
+     * <p>Quando os dois têm valor original, são os originais que decidem: cada
+     * lançamento é convertido pela cotação do próprio dia, e a compra de 55,00
+     * volta como 55,40. O convertido só decide quando falta o original de um
+     * dos lados.
+     *
+     * <p>No parcial pelos originais, a parte é a FRAÇÃO da compra. Arredonda
+     * para baixo para que as frações somadas nunca passem do valor dela; o que
+     * sobrar sai com o crédito que completa o original.
+     */
+    private static Comparacao compara(BankTransaction credito, BankTransaction compra) {
+        BigDecimal valorDaCompra = compra.getAmount().abs();
+        boolean pelosOriginais = temOriginal(credito) && temOriginal(compra);
+        if (pelosOriginais && !credito.getOriginalCurrency().equals(compra.getOriginalCurrency())) {
+            return new Comparacao(Relacao.OUTRA_COMPRA, BigDecimal.ZERO, true);
+        }
+        BigDecimal devolvido = pelosOriginais ? credito.getOriginalAmount().abs() : credito.getAmount();
+        BigDecimal total = pelosOriginais ? compra.getOriginalAmount().abs() : valorDaCompra;
+        int comparacao = devolvido.compareTo(total);
+        if (comparacao > 0) return new Comparacao(Relacao.OUTRA_COMPRA, BigDecimal.ZERO, pelosOriginais);
+        Relacao relacao = comparacao == 0 ? Relacao.INTEIRO : Relacao.PARCIAL;
+        if (!pelosOriginais) return new Comparacao(relacao, devolvido, false);
+        BigDecimal parte = comparacao == 0 ? valorDaCompra
+                : valorDaCompra.multiply(devolvido).divide(total, CASAS_DO_VALOR, RoundingMode.DOWN);
+        return new Comparacao(relacao, parte, true);
+    }
+
+    /** Valor sem moeda, ou zero, não diz nada: a linha segue pelo convertido. */
+    private static boolean temOriginal(BankTransaction tx) {
+        return tx.getOriginalAmount() != null && tx.getOriginalAmount().signum() != 0
+                && tx.getOriginalCurrency() != null;
+    }
+
+    /** Este crédito, somado aos já ligados à compra, devolve o valor original dela inteiro? */
+    private static boolean completaOOriginal(BankTransaction credito, BankTransaction compra,
+                                             List<BankTransaction> ligados) {
+        BigDecimal devolvido = ligados.stream()
+                .filter(tx -> temOriginal(tx) && tx.getOriginalCurrency().equals(compra.getOriginalCurrency()))
+                .map(tx -> tx.getOriginalAmount().abs())
+                .reduce(credito.getOriginalAmount().abs(), BigDecimal::add);
+        return devolvido.compareTo(compra.getOriginalAmount().abs()) >= 0;
+    }
+
+    /** A compra que o crédito cita, e o que ele é dela. */
+    private record Citada(BankTransaction compra, Comparacao comparacao, boolean exata) {
+    }
+
+    /** Acha a compra que o crédito cita pelo nome, ou nulo. */
+    private static Citada compraCitada(BankTransaction credito, String nome, List<BankTransaction> todas,
+                                       Set<UUID> consumidos, Map<UUID, BigDecimal> abatidoAgora) {
+        Citada escolhida = null;
+        for (BankTransaction candidata : todas) {
+            if (foraDaVarredura(candidata) || candidata.getAmount().signum() >= 0) continue;
+            if (consumidos.contains(candidata.getId())) continue;
+            // Compra que já voltou inteira não tem mais o que devolver: o
+            // crédito seguinte não é dela, e cai no caminho de sempre do
+            // estorno que não acha a compra
+            if (restante(candidata, abatidoAgora).signum() <= 0) continue;
+            if (candidata.getDate().isAfter(credito.getDate())) continue;
+            if (Math.abs(ChronoUnit.DAYS.between(credito.getDate().toLocalDate(),
+                    candidata.getDate().toLocalDate())) > JANELA_NOMEADA_DIAS) continue;
+            if (!CounterpartyMatcher.normalize(candidata.getDescription())
+                    .contains(CounterpartyMatcher.normalize(nome))) continue;
+            Comparacao comparacao = compara(credito, candidata);
+            // Os originais descartam a compra, e outra da mesma loja pode ser a
+            // certa. O convertido não descarta: a mais recente continua sendo a
+            // escolhida, e o crédito maior que ela fica sem par, como sempre foi
+            if (comparacao.pelosOriginais() && comparacao.relacao() == Relacao.OUTRA_COMPRA) continue;
+            // O mesmo valor na moeda da compra diz QUAL delas voltou. Sem ele,
+            // a compra mais RECENTE que ainda cabe: quem compra duas vezes na
+            // mesma loja recebe de volta a compra mais próxima
+            boolean exata = comparacao.exata() && mesmaConta(credito, candidata);
+            if (escolhida == null || (exata && !escolhida.exata())
+                    || (exata == escolhida.exata()
+                            && candidata.getDate().isAfter(escolhida.compra().getDate()))) {
+                escolhida = new Citada(candidata, comparacao, exata);
+            }
+        }
+        return escolhida;
     }
 
     /**
