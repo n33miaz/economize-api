@@ -254,6 +254,7 @@ public class PluggySyncService {
                     continue;
                 }
                 accounts.add(new SyncAccount(item, providerAccountId, creditCard,
+                        text(account.get("currencyCode")),
                         snapshotOf(item, account, providerAccountId, creditCard), sourceOf(item)));
             }
         }
@@ -267,6 +268,7 @@ public class PluggySyncService {
         // PARA UM (ver CardCreditPool). Estorno anunciado não entra aqui.
         CardCreditPool cardCredits = new CardCreditPool();
         List<ParsedTransaction> parsed = new ArrayList<>();
+        int semConversao = 0;
         // a qual conexão cada conta de origem pertence: é por aqui que a
         // gravação reparte o lote em um upload por banco
         Map<UUID, BankStatementService.UploadSource> sourceByAccount = new HashMap<>();
@@ -302,6 +304,7 @@ public class PluggySyncService {
             for (Map<String, Object> tx : raw) {
                 ParsedTransaction mapped = mapTransaction(tx, account.creditCard(), origin.getId(), cardCredits);
                 if (mapped == null) continue;
+                if (outraMoedaSemConversao(tx, account.currency())) semConversao++;
                 if (account.creditCard() && mapped.isInternalTransfer()) {
                     cardCredits.offer(mapped.getAmount());
                 }
@@ -316,6 +319,12 @@ public class PluggySyncService {
                             MAX_SYNC_TRANSACTIONS, days));
                 }
             }
+        }
+        if (semConversao > 0) {
+            // uma linha por sincronização, só com a contagem: valor, descrição
+            // e conta são dado da pessoa
+            log.warn("Pluggy sync: {} lançamento(s) em outra moeda sem valor convertido; mantido o valor original.",
+                    semConversao);
         }
         List<PluggyItem> lidos = legiveis;
         log.info("Pluggy sync: {} transações na janela {}..{} em {} item(ns) para user={} ({} a reconectar)",
@@ -394,7 +403,8 @@ public class PluggySyncService {
         // entra normalmente — o risco aqui é duplicata, não vazamento.
         if ("PENDING".equalsIgnoreCase(String.valueOf(tx.get("status")))) return null;
 
-        BigDecimal amount = new BigDecimal(String.valueOf(amountRaw));
+        BigDecimal amount = inAccountCurrency(new BigDecimal(String.valueOf(amountRaw)),
+                tx.get("amountInAccountCurrency"));
         // Cartão de crédito inverte a convenção do Pluggy: positivo é COMPRA
         // (aumenta a dívida da fatura) e negativo é pagamento/estorno. A
         // carteira usa a mesma convenção do extrato bancário (negativo = saída),
@@ -432,6 +442,32 @@ public class PluggySyncService {
                 // mais saberia de qual conta a transação veio (EC-113)
                 .accountId(accountId)
                 .build();
+    }
+
+    /**
+     * O valor do lançamento na moeda da CONTA. {@code amount} vem na moeda da
+     * compra; numa compra internacional o provedor manda também
+     * {@code amountInAccountCurrency}, que é quanto ela custou de verdade.
+     *
+     * <p>Dele sai só o TAMANHO. O provedor não documenta o sinal desse campo no
+     * cartão, então o sinal continua vindo de {@code amount}, e a regra do
+     * cartão segue sendo a única que decide débito ou crédito. Sem o campo,
+     * vale {@code amount}: não inventamos cotação.
+     */
+    private static BigDecimal inAccountCurrency(BigDecimal amount, Object convertedRaw) {
+        String converted = text(convertedRaw);
+        // amount zero não tem sinal para emprestar: fica como veio
+        if (converted == null || amount.signum() == 0) return amount;
+        BigDecimal size = new BigDecimal(converted).abs();
+        return amount.signum() < 0 ? size.negate() : size;
+    }
+
+    /** Moeda diferente da moeda da conta, e o provedor não mandou a conversão. */
+    private static boolean outraMoedaSemConversao(Map<String, Object> tx, String accountCurrency) {
+        String currency = text(tx.get("currencyCode"));
+        return currency != null && accountCurrency != null
+                && !currency.equalsIgnoreCase(accountCurrency)
+                && text(tx.get("amountInAccountCurrency")) == null;
     }
 
     /**
@@ -632,10 +668,10 @@ public class PluggySyncService {
     /**
      * Conta do usuário dentro de uma conexão, já resolvida mas ainda NÃO
      * gravada: o id no provedor (para pedir as transações), o que decide o
-     * tratamento de sinal e a origem pronta para virar linha assim que o extrato
-     * dela for lido com sucesso.
+     * tratamento de sinal, a moeda em que ela é mantida e a origem pronta para
+     * virar linha assim que o extrato dela for lido com sucesso.
      */
-    private record SyncAccount(PluggyItem item, String id, boolean creditCard,
+    private record SyncAccount(PluggyItem item, String id, boolean creditCard, String currency,
                                ConnectorAccountService.AccountSnapshot snapshot,
                                BankStatementService.UploadSource source) {
     }

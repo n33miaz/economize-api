@@ -300,8 +300,38 @@ class PluggySyncDedupeTest {
                 Set.of(creditoJaGravado.getId(), faturaAntiga.getId()));
     }
 
+    @Test
+    @DisplayName("compra em outra moeda já gravada com o valor antigo não entra de novo nem é reescrita")
+    void storedForeignPurchaseIsNotImportedAgain() {
+        // mesmo dia: a inédita prova o valor novo, a gravada prova a dedupe
+        cardOnlySync(List.of(
+                Map.of("id", "f1", "amount", "10.00", "amountInAccountCurrency", "55.00",
+                        "currencyCode", "USD", "date", "2026-08-12", "description", "LOJA EXEMPLO"),
+                Map.of("id", "f2", "amount", "10.00", "amountInAccountCurrency", "55.00",
+                        "currencyCode", "USD", "date", "2026-08-12", "description", "LOJA EXEMPLO")));
+        BankTransaction gravada = existing("PLUGGY-f1", "LOJA EXEMPLO", "-10.00", LocalDate.of(2026, 8, 12));
+        when(bankTransactionRepository
+                .findAllByUserIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(
+                        eq(user.getId()), any(OffsetDateTime.class), any(OffsetDateTime.class)))
+                .thenReturn(List.of(gravada));
+
+        service.sync(EMAIL, 90);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<BankTransaction>> captor = ArgumentCaptor.forClass(List.class);
+        verify(importWriter).write(any(StatementUpload.class), captor.capture(), anyCollection());
+        assertThat(captor.getValue()).extracting(BankTransaction::getTransactionId).containsExactly("PLUGGY-f2");
+        assertThat(captor.getValue().get(0).getAmount()).isEqualByComparingTo("-55.00");
+        assertThat(gravada.getAmount()).isEqualByComparingTo("-10.00");
+    }
+
     /** Sync com um cartão só, trazendo um pagamento de fatura de R$ 500. */
     private void cardOnlySync() {
+        cardOnlySync(List.of(Map.of("id", "c1", "amount", "-500.00", "date", "2026-08-12",
+                "description", "Pagamento de fatura")));
+    }
+
+    private void cardOnlySync(List<Map<String, Object>> transactions) {
         when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user));
         when(pluggyClient.isConfigured()).thenReturn(true);
         when(pluggyClient.authenticate()).thenReturn("api-key");
@@ -310,8 +340,7 @@ class PluggySyncDedupeTest {
         when(pluggyClient.accounts("api-key", "item-1")).thenReturn(List.of(
                 Map.of("id", "acc-card", "type", "CREDIT")));
         when(pluggyClient.transactions(eq("api-key"), eq("acc-card"), any(LocalDate.class), any(LocalDate.class)))
-                .thenReturn(List.of(Map.of("id", "c1", "amount", "-500.00", "date", "2026-08-12",
-                        "description", "Pagamento de fatura")));
+                .thenReturn(transactions);
     }
 
     /** Janela do lote sem nada dentro: a correção vem da busca retroativa. */
