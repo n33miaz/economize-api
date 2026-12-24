@@ -12,10 +12,12 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.reactive.server.WebTestClient;
 
+import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 /**
  * Conta cujo e-mail foi gravado com espaço em volta, com a aplicação inteira:
@@ -76,8 +78,10 @@ class StoredEmailWithSpacesTest {
 
         post("forgot-password", Map.of("email", email)).expectStatus().isAccepted();
 
-        assertThat(jdbc.queryForObject("select count(*) from password_reset_tokens where user_id = ?",
-                Integer.class, ana.getId())).isEqualTo(1);
+        // o token nasce fora da requisição, logo depois da resposta
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThat(jdbc.queryForObject("select count(*) from password_reset_tokens where user_id = ?",
+                        Integer.class, ana.getId())).isEqualTo(1));
     }
 
     @Test
