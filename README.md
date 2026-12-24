@@ -1,130 +1,132 @@
-# Economize! — API
+<div align="center">
 
-Backend do **Economize!**, um aplicativo de finanças pessoais. Escrito em **Java 17** com
-**Spring Boot 3.4** e **WebFlux**, ele guarda os dados, aplica as regras e é a única fonte de
-número do produto: **nenhum total é calculado no aplicativo**, para que as telas nunca possam
-discordar entre si.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.svg">
+  <img width="100%" alt="Economize! API: o backend das suas finanças" src=".github/assets/banner-light.svg">
+</picture>
 
-- **Repositório do app:** [economize-app](https://github.com/n33miaz/economize-app)
-- **Como o trabalho anda por aqui:** [CONTRIBUTING.md](CONTRIBUTING.md)
-- **Como relatar uma falha de segurança:** [SECURITY.md](SECURITY.md)
+[![CI](https://github.com/n33miaz/economize-api/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/n33miaz/economize-api/actions/workflows/ci.yml?query=branch%3Adevelop)
+![Java 17](https://img.shields.io/badge/Java-17-8A6410)
+![Spring Boot 3.5](https://img.shields.io/badge/Spring%20Boot-3.5-8A6410)
 
----
+[App](https://github.com/n33miaz/economize-app) · [Contrato da API](docs/openapi.json) · [Como rodar](#como-rodar) · [Como contribuir](CONTRIBUTING.md)
 
-## O que a API faz
+</div>
 
-O produto começou como agregador de cotações e virou outra coisa. Hoje o miolo é o **extrato**:
+**Esta é a API do Economize!, um aplicativo de finanças pessoais para quem quer importar o extrato do banco e entender para
+onde foi o dinheiro.** Ela guarda os dados, aplica as regras e calcula todos os totais: o app só mostra os números, e por
+isso duas telas nunca discordam entre si.
 
-- **Importação de extrato** em CSV, OFX, PDF, XLSX e TXT, com um parser por layout de banco —
-  os formatos brasileiros não combinam entre si, e tratar todos como "CSV" foi a primeira
-  tentativa que não sobreviveu ao segundo banco.
-- **Open Finance** pela Pluggy, opcional e desligado por padrão. Conta conectada e arquivo
-  importado convivem na mesma lista, e cada lançamento diz por onde entrou.
-- **Categorização** por vocabulário de regras, com fila de revisão para o que ficou em dúvida.
-  O usuário corrige, e a correção vira padrão para as próximas.
-- **Faxina depois de toda importação**: seis varreduras tiram das somas o que nunca foi
-  movimento — dinheiro trocando entre contas do mesmo titular, aplicação e resgate, repasse
-  dentro de casa, a mesma linha que entrou por duas portas e a compra que foi estornada. Cada
-  passada deixa recado e pode ser desfeita.
-- **Análise** por mês ou por ciclo de fatura ancorado no dia que o usuário escolher, com teto
-  por categoria, totais por dia e projeção de parcelamentos.
-- **Cartões**: faturas fechadas e a em aberto, reserva de dinheiro para uma fatura sem
-  inventar lançamento no extrato.
-- **Recorrências** detectadas do histórico, previsão de saldo e caça-assinaturas.
-- **Casa**: duas pessoas compartilhando a leitura sem misturar os extratos.
-- **Assistente** com IA, que só responde com os mesmos números que as telas mostram.
-- **Mercado**: cotações, índices e notícias, com cache e _fallback_ entre provedores — a parte
-  mais antiga do projeto, hoje acessória.
+**Estado:** em uso e em desenvolvimento ativo. O que é juntado na `develop` vai para produção.
 
-A referência viva dos endpoints é o Swagger; a lista acima envelhece, ele não.
+<div align="center">
 
-## Decisões que explicam o código
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/demo-dark.svg">
+  <img width="800" alt="Um pedido do resumo de novembro de 2026 e a resposta em JSON, ao lado de barras com aluguel, fatura e mercado" src=".github/assets/demo-light.svg">
+</picture>
 
-- **WebFlux com JPA bloqueante**: cada acesso a banco roda em `Mono.fromCallable` sobre o
-  `boundedElastic`. Misturar os dois exige disciplina, e é o preço de ter I/O não bloqueante
-  nas chamadas externas sem reescrever a persistência.
-- **Migration aplicada é imutável.** O Flyway guarda o checksum do arquivo inteiro; corrigir é
-  sempre com migration nova. A esteira monta o schema do zero a cada push e sobe a aplicação
-  com `ddl-auto=validate` contra ele.
-- **O dono é filtro, não checagem posterior.** Toda consulta leva o id do usuário na cláusula;
-  responder 403 para o recurso de outra pessoa confirmaria que aquele id existe.
-- **Log não carrega e-mail.** O identificador nas linhas de log é o id do usuário: um UUID não
-  carrega quebra de linha nem dado pessoal.
-- **Erro sai como `ProblemDetail`**, com mensagem que diz o que fazer.
+<sub>Resposta resumida, com valores fictícios.</sub>
 
-## Stack
+</div>
 
-| Camada | O que é usado |
-| --- | --- |
-| Linguagem | Java 17 (LTS) |
-| Framework | Spring Boot 3.4, WebFlux (Netty) |
-| Persistência | Spring Data JPA, PostgreSQL, Flyway |
-| Segurança | Spring Security, JWT (jjwt), TOTP para segundo fator |
-| Resiliência | Resilience4j (circuit breaker), Bucket4j (limite de requisições) |
-| Cache | Caffeine |
-| Mensageria | RabbitMQ (categorização assíncrona) |
-| Arquivos | Apache POI (XLSX), PDFBox (PDF), Commons CSV |
-| IA | Spring AI |
-| Documentação | SpringDoc OpenAPI (Swagger UI) |
-| Testes | JUnit 5, Mockito, Reactor Test, JaCoCo |
+## O que ela faz
+
+| Área | O que faz |
+|---|---|
+| **Extrato** | Importa CSV, OFX, PDF, XLSX e TXT, com um leitor por layout de banco |
+| **Open Finance** | Lê contas pela Pluggy; opcional e desligado por padrão |
+| **Categorias** | Sugere por regras, põe a dúvida numa fila de revisão e aprende com a correção |
+| **Faxina** | Tira das somas o que não foi gasto: transferência entre contas próprias, aplicação, duplicata e estorno. Pode ser desfeita |
+| **Análise** | Mês ou ciclo de fatura, teto por categoria, totais por dia e projeção de parcelas |
+| **Cartões e recorrências** | Faturas, reserva para a fatura, assinaturas e previsão de saldo |
+| **Casa** | Duas pessoas leem juntas sem misturar os extratos |
+| **Assistente** | Responde com os mesmos números que as telas mostram |
+| **Mercado** | Cotações, índices e notícias, com cache e provedor reserva |
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+    app["App e site<br/>Expo"] -->|HTTPS e JWT| api["Economize! API<br/>Spring Boot, WebFlux"]
+    api --> db[("PostgreSQL<br/>Flyway")]
+    api -.->|opcional| of["Open Finance<br/>Pluggy"]
+    api -.->|opcional| ai["Provedor de IA"]
+    api -.->|opcional| mq["RabbitMQ"]
+    api --> mk["Cotações e notícias"]
+```
+
+- **WebFlux com JPA bloqueante:** cada acesso ao banco roda em `Mono.fromCallable`, no `boundedElastic`.
+- **Migration aplicada é imutável:** corrigir é sempre com migration nova. O CI monta o schema do zero e sobe a aplicação
+  com `ddl-auto=validate`.
+- **O dono é filtro da consulta:** pedir o recurso de outra pessoa não confirma que ele existe.
+- **Log sem e-mail:** as linhas identificam o usuário pelo id.
+- **Erro em `ProblemDetail`,** com mensagem que diz o que fazer.
+
+**Stack:** Java 17, Spring Boot 3.5, WebFlux, Spring Data JPA, PostgreSQL, Flyway, Spring Security com JWT e TOTP,
+Resilience4j, Bucket4j, Caffeine, Spring AI, Apache POI, PDFBox e Commons CSV.
 
 ## Como rodar
 
-### Pré-requisitos
-
-- JDK 17
-- Maven 3.8+
-- Docker, para subir Postgres e RabbitMQ locais (`docker compose up -d`)
-
-### Passos
+Você precisa do JDK 17 e do Docker. O Maven vem no repositório (`mvnw`).
 
 ```bash
 git clone https://github.com/n33miaz/economize-api.git
 cd economize-api
-cp .env.example .env   # preencha os valores; nenhum tem default seguro
-mvn clean install      # compila e roda a suíte
-mvn spring-boot:run
+cp .env.example .env
+docker compose up -d postgres
+./mvnw spring-boot:run
 ```
 
-A API sobe em `http://localhost:8080`.
+Antes do último comando, edite o `.env`: com o banco do `docker-compose.yml`, use `DB_PASSWORD=economize`, e gere um valor
+aleatório para `JWT_SECRET`. A API sobe em `http://localhost:8080`, com o Swagger em `/swagger-ui.html`.
 
-> **Atenção ao `.env`.** Ele vira _system property_ e **vence** variável de ambiente. Para
-> apontar o banco para outro lugar sem editar o arquivo, passe por argumento de linha de
-> comando — é o único caminho que ganha do `.env`.
+> [!NOTE]
+> Para trocar um valor sem editar o `.env`, passe-o como argumento de linha de comando: ele vence o arquivo.
 
-O `.env.example` lista as chaves esperadas com o que cada uma faz. As integrações opcionais
-(Open Finance, IA, mensageria) nascem desligadas: sem credencial, a aplicação sobe e o recurso
-correspondente simplesmente não aparece.
-
-### Docker
+Com Docker, depois de preencher o `.env`:
 
 ```bash
 docker build -t economize-api .
 docker run -p 8080:8080 --env-file .env economize-api
 ```
 
+Dentro do container, `localhost` é o próprio container: aponte `DB_URL` para um endereço que ele alcance.
+
+## Configuração
+
+O [`.env.example`](.env.example) explica cada chave. As principais:
+
+| Variável | Obrigatória | Para que serve |
+|---|---|---|
+| `DB_URL`, `DB_USER`, `DB_PASSWORD` | Sim | Conexão com o PostgreSQL |
+| `JWT_SECRET` | Sim | Assinatura dos tokens; mínimo de 32 caracteres |
+| `BRAPI_TOKEN` | Sim | Cotações de ações e índices pela brapi.dev; com o valor de exemplo a API sobe, sem essas cotações |
+| `GEMINI_API_KEY` | Não | Chave do servidor para o assistente |
+| `CORS_ALLOWED_ORIGINS` | Não | Origens liberadas; o padrão cobre o Expo local |
+| `SECRET_ENCRYPTION_KEY` | Não | Permite que cada usuário cadastre a própria chave de IA, guardada cifrada |
+| `PLUGGY_ENABLED` e `PLUGGY_*` | Não | Open Finance |
+| `RABBITMQ_*` | Não | Só com o profile `rabbit` |
+| `SPRINGDOC_ENABLED` | Não | Swagger e OpenAPI; ligado por padrão e desligado em produção |
+
 ## Testes
 
 ```bash
-mvn test
+./mvnw verify                                           # suíte e cobertura mínima
+./mvnw -Ppostgres-it -Djacoco.skip=true test            # integração em PostgreSQL; precisa do Docker
 ```
 
-A suíte cobre controllers, services e parsers, e há catraca de cobertura no build — um teste a
-menos reprova antes da revisão.
+O build exige cobertura mínima. Nenhum extrato real é versionado: os casos de teste são escritos à mão a partir do layout
+de cada banco.
 
-**Nenhum extrato é versionado.** Os casos de parser reproduzem o trecho no próprio arquivo de
-teste, escrito à mão a partir do que o layout de cada banco faz. É mais trabalhoso do que
-guardar um arquivo, e é a única forma de a suíte não carregar a vida financeira de ninguém.
+O contrato fica em [`docs/openapi.json`](docs/openapi.json), e o CI reprova quando ele fica para trás do código.
 
-## Documentação dos endpoints
+## Contribuir e segurança
 
-Com a aplicação rodando:
-
-- **Swagger UI:** `http://localhost:8080/swagger-ui.html`
-- **OpenAPI JSON:** `http://localhost:8080/v3/api-docs`
+O fluxo de branches e os checks obrigatórios estão em [CONTRIBUTING.md](CONTRIBUTING.md). Para relatar uma
+vulnerabilidade, siga a [política de segurança](SECURITY.md). Não abra issue pública.
 
 ---
 
-## Licença
-
-**Desenvolvedor:** [Neemias Cormino Manso](https://www.linkedin.com/in/neemiasmanso/)
+Desenvolvido por [Neemias Cormino Manso](https://www.linkedin.com/in/neemiasmanso/). O repositório ainda não tem um arquivo
+de licença.
