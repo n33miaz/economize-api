@@ -136,16 +136,21 @@ class TxtParserTest {
     }
 
     @Test
-    @DisplayName("A sequência do id conta TODAS as linhas, não só as válidas")
-    void sequenciaContaLinhasDoArquivo() {
-        // Assim o id de uma transação não muda quando uma linha de ruído acima
-        // dela passa a casar (ou deixa de casar) com o padrão
-        List<ParsedTransaction> lidas = ler("""
-                CABECALHO
-                05/03/2026   MERCADO   -10,00
-                """);
+    @DisplayName("O id não depende da linha em que a transação aparece")
+    void idNaoDependeDaPosicaoNoArquivo() {
+        String sozinha = ler("05/03/2026   MERCADO   -10,00").get(0).getExternalId();
 
-        assertThat(lidas.get(0).getExternalId()).isEqualTo("TXT-1-05/03/2026");
+        assertThat(ler("CABECALHO\n\n05/03/2026   Mercado   -10,00").get(0).getExternalId())
+                .isEqualTo(sozinha);
+    }
+
+    @Test
+    @DisplayName("Mesma linha e data com outro valor ou outra descrição é outro id")
+    void idMudaComValorEDescricao() {
+        String base = ler("05/03/2026   MERCADO   -10,00").get(0).getExternalId();
+
+        assertThat(ler("05/03/2026   MERCADO   -10,01").get(0).getExternalId()).isNotEqualTo(base);
+        assertThat(ler("05/03/2026   PADARIA   -10,00").get(0).getExternalId()).isNotEqualTo(base);
     }
 
     @Test
