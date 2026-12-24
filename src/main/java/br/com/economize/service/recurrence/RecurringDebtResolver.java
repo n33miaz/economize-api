@@ -15,10 +15,13 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -33,7 +36,9 @@ import java.util.stream.Stream;
  * a parcela, a compra à vista na mesma loja, a fatura cheia e o pagamento
  * mínimo. Quem responde são as <b>linhas de dívida</b> vinculadas, todas elas:
  * nenhuma linha sozinha descreve a série, nem o {@code displayName}, que é o
- * descritivo da primeira detecção. Este é o único lugar que faz essa ligação.
+ * descritivo da primeira detecção. O plano numerado não depende da série para
+ * existir: a parcela já diz que há outras, e ele conta desde a primeira. Este é
+ * o único lugar que diz que dívidas há, de quanto e em que meses.
  */
 @Component
 @RequiredArgsConstructor
@@ -48,22 +53,28 @@ public class RecurringDebtResolver {
     private static final int MIN_SHARED_MONTHS = 3;
     /** Variação que ainda é o mesmo valor, como na varredura de recorrência. */
     private static final BigDecimal SAME_AMOUNT_RATIO = new BigDecimal("0.05");
+    /** Folga com que a varredura concilia o agendamento à mão de valor fixo. */
+    private static final BigDecimal SCHEDULED_BAND = new BigDecimal("0.15");
 
     private final RecurringSeriesRepository seriesRepository;
     private final RecurringSeriesLinkRepository linkRepository;
     private final BankTransactionRepository bankTransactionRepository;
 
     /**
-     * @param merchantKey     a chave da série
-     * @param linked          há transação vinculada; falso no agendamento à mão
-     *                        que ainda não conciliou nada
      * @param installmentKeys a identidade dos parcelamentos da série, comparável
      *                        com {@link #installmentKey}; vazia sem "N/M"
      * @param amount          quanto a dívida cobra por vencimento
-     * @param dueDates        os vencimentos ainda devidos dentro da janela pedida
+     * @param amountGiven     o valor é o que a pessoa informou, não o do extrato
+     * @param dueDates        os vencimentos ainda devidos até o fim da janela; os
+     *                        do plano numerado começam no mês da data inicial,
+     *                        mesmo que o dia já tenha passado
      */
-    public record RecurringDebt(String merchantKey, boolean linked, Set<String> installmentKeys,
-                                BigDecimal amount, List<LocalDate> dueDates) {
+    public record RecurringDebt(Set<String> installmentKeys, BigDecimal amount, boolean amountGiven,
+                                List<LocalDate> dueDates) {
+    }
+
+    /** Uma dívida que ainda cobra, antes de se saber de quem é o valor. */
+    private record OpenDebt(List<Line> lines, Set<String> installmentKeys, List<LocalDate> dueDates) {
     }
 
     private record Line(BankTransaction tx, LocalDate day, Integer number, Integer total, boolean debt) {
@@ -85,19 +96,71 @@ public class RecurringDebtResolver {
         }
     }
 
-    /** As dívidas das séries de despesa em uso, com o que vence entre as duas datas. */
+    /**
+     * As dívidas que ainda cobram entre as duas datas: as das séries de despesa
+     * em uso e os planos numerados que ainda não têm série.
+     */
     public List<RecurringDebt> debtsOf(UUID userId, LocalDate from, LocalDate to) {
         List<RecurringSeries> series = seriesRepository.findAllByUserId(userId).stream()
                 .filter(s -> s.getFlow() == RecurringSeries.Flow.EXPENSE)
+                .toList();
+        List<BankTransaction> statement = bankTransactionRepository.findAllByUserIdOrderByDateDesc(userId);
+        Map<UUID, List<BankTransaction>> linked = linkedTransactions(series, statement);
+        List<Line> expenses = statement.stream()
+                .filter(tx -> tx.countsInTotals() && tx.getAmount().signum() < 0).map(Line::of).toList();
+        Map<String, List<Line>> loose = adoptPlans(series, linked, expenses);
+
+        Stream<RecurringDebt> ofSeries = series.stream()
                 .filter(s -> s.isActive() && !s.isDismissed())
                 .filter(s -> s.getExpectedAmount() != null)
-                .toList();
-        if (series.isEmpty()) return List.of();
+                .flatMap(s -> resolve(s, linked.getOrDefault(s.getId(), List.of()), from, to).stream());
+        Stream<RecurringDebt> ofPlans = loose.values().stream()
+                .filter(lines -> !leftBehind(planRhythm(null, lines), lines, expenses))
+                .flatMap(lines -> openPlan(lines, owedInstallments(planRhythm(null, lines), lines),
+                        Set.of(), from).stream())
+                .map(debt -> new RecurringDebt(debt.installmentKeys(), latestInstallment(debt.lines()), false,
+                        until(debt.dueDates(), to)));
+        return Stream.concat(ofSeries, ofPlans).toList();
+    }
 
-        Map<UUID, List<BankTransaction>> linked = linkedTransactions(userId, series);
-        return series.stream()
-                .flatMap(s -> resolve(s, linked.getOrDefault(s.getId(), List.of()), from, to).stream())
-                .toList();
+    /**
+     * Entrega a cada série as parcelas que são dela e que a varredura ainda não
+     * vinculou: as do plano que ela já tem e as do agendamento à mão que ainda
+     * não conciliou nada. Devolve os planos que ficaram sem série.
+     */
+    private static Map<String, List<Line>> adoptPlans(List<RecurringSeries> series,
+                                                      Map<UUID, List<BankTransaction>> linked,
+                                                      List<Line> expenses) {
+        Map<String, UUID> owners = new HashMap<>();
+        Set<UUID> taken = new HashSet<>();
+        linked.forEach((id, transactions) -> transactions.forEach(tx -> {
+            taken.add(tx.getId());
+            Line line = Line.of(tx);
+            if (line.number() != null) owners.put(installmentKey(tx.getDescription(), line.total()), id);
+        }));
+        Map<String, List<Line>> loose = expenses.stream()
+                .filter(l -> l.number() != null && !taken.contains(l.tx().getId()))
+                .collect(Collectors.groupingBy(l -> installmentKey(l.tx().getDescription(), l.total()),
+                        TreeMap::new, Collectors.toList()));
+        Set<UUID> reconciled = Set.copyOf(linked.keySet());
+        loose.entrySet().removeIf(plan -> {
+            UUID owner = owners.containsKey(plan.getKey()) ? owners.get(plan.getKey()) : series.stream()
+                    .filter(s -> !reconciled.contains(s.getId()) && schedules(s, plan.getValue()))
+                    .map(RecurringSeries::getId).findFirst().orElse(null);
+            if (owner == null) return false;
+            plan.getValue().forEach(l -> linked.computeIfAbsent(owner, id -> new ArrayList<>()).add(l.tx()));
+            return true;
+        });
+        return loose;
+    }
+
+    /** Os dois sinais com que a varredura conciliará o agendamento: a chave e o valor. */
+    private static boolean schedules(RecurringSeries series, List<Line> plan) {
+        if (!series.isActive() || series.isDismissed() || series.getExpectedAmount() == null) return false;
+        BigDecimal scheduled = series.getExpectedAmount().abs();
+        return series.getMerchantKey().equals(MerchantKeyExtractor.deriveKey(plan.get(0).tx().getDescription()))
+                && latestInstallment(plan).subtract(scheduled).abs()
+                        .compareTo(scheduled.multiply(SCHEDULED_BAND)) <= 0;
     }
 
     /**
@@ -112,8 +175,7 @@ public class RecurringDebtResolver {
                                                LocalDate from, LocalDate to) {
         if (linked.isEmpty()) {
             return scheduledIsDebt(series)
-                    ? List.of(new RecurringDebt(series.getMerchantKey(), false, Set.of(),
-                            series.getExpectedAmount().abs(),
+                    ? List.of(new RecurringDebt(Set.of(), series.getExpectedAmount().abs(), true,
                             dueDates(Rhythm.of(series), RecurringSeriesService.nextDueDate(series), from, to)))
                     : List.of();
         }
@@ -137,43 +199,68 @@ public class RecurringDebtResolver {
         List<Line> unnumbered = debtLines.stream().filter(l -> l.number() == null).toList();
         Map<Integer, List<Line>> plans = debtLines.stream().filter(l -> l.number() != null)
                 .collect(Collectors.groupingBy(Line::total, TreeMap::new, Collectors.toList()));
-        // O apelido entra ao lado do descritivo porque é ele que a projeção mostra
-        Set<String> keys = plans.values().stream().flatMap(List::stream)
-                .flatMap(l -> Stream.of(l.tx().getDescription(), l.tx().displayDescription())
-                        .map(d -> installmentKey(d, l.total())))
-                .collect(Collectors.toUnmodifiableSet());
 
-        List<RecurringDebt> debts = new ArrayList<>();
-        for (Map.Entry<Integer, List<Line>> plan : plans.entrySet()) {
-            List<Line> lines = plan.getValue();
-            Rhythm rhythm = rhythmOf(series, lines, lines.size() == whole);
+        List<OpenDebt> debts = new ArrayList<>();
+        for (List<Line> lines : plans.values()) {
+            Rhythm rhythm = planRhythm(series, lines);
             // A cobrança que veio sem número também mostra que o plano segue vivo
             if (leftBehind(rhythm, Stream.concat(lines.stream(), unnumbered.stream()).toList(), counted)) continue;
-            List<LocalDate> owed = owedInstallments(rhythm, lines, plan.getKey());
+            List<LocalDate> owed = owedInstallments(rhythm, lines);
+            openPlan(lines, owed, monthsOf(unnumbered), from).ifPresent(debts::add);
             YearMonth end = YearMonth.from(owed.isEmpty() ? lastDay(lines) : owed.get(owed.size() - 1));
             // Sem número, só é outra dívida o que veio depois do fim do plano
             unnumbered = unnumbered.stream().filter(l -> YearMonth.from(l.day()).isAfter(end)).toList();
-            Set<String> own = keys.stream().filter(k -> k.endsWith("#" + plan.getKey()))
-                    .collect(Collectors.toUnmodifiableSet());
-            debts.add(new RecurringDebt(series.getMerchantKey(), true, own,
-                    amountOf(series, lines, lines.size() == whole),
-                    owed.stream().filter(d -> !d.isBefore(from) && !d.isAfter(to)).toList()));
         }
+        Set<String> keys = plans.values().stream().flatMap(lines -> keysOf(lines).stream())
+                .collect(Collectors.toUnmodifiableSet());
         for (List<Line> lines : separateDebts(series, unnumbered)) {
             Rhythm rhythm = rhythmOf(series, lines, lines.size() == whole);
             if (leftBehind(rhythm, lines, counted)) continue;
-            debts.add(new RecurringDebt(series.getMerchantKey(), true, keys,
-                    amountOf(series, lines, lines.size() == whole),
-                    dueDates(rhythm, rhythm.dueAfter(lastDay(lines)), from, to)));
+            debts.add(new OpenDebt(lines, keys, dueDates(rhythm, rhythm.dueAfter(lastDay(lines)), from, to)));
         }
-        return debts;
+        return debts.stream().map(debt -> {
+            boolean given = debts.size() == 1 && amountIsGiven(series, debt.lines(), linked);
+            return new RecurringDebt(debt.installmentKeys(),
+                    given ? series.getExpectedAmount().abs() : amountOf(series, debt.lines(), whole),
+                    given, until(debt.dueDates(), to));
+        }).toList();
     }
 
     /**
-     * O ritmo da série serve quando ela é só esta dívida ou quando a pessoa a
-     * agendou. Misturada, o ritmo sai das linhas da dívida: outro contrato ou as
-     * compras na mesma loja não mudam quando ela cobra. IRREGULAR não é ritmo a
-     * manter. Plano numerado cobra uma parcela por mês, como na projeção.
+     * O plano numerado, se ainda deve parcela do mês de {@code from} em diante. A
+     * cobrança que veio sem número paga a parcela do mês dela.
+     */
+    private static Optional<OpenDebt> openPlan(List<Line> lines, List<LocalDate> owed,
+                                               Set<YearMonth> paidWithoutNumber, LocalDate from) {
+        List<LocalDate> open = owed.stream()
+                .filter(due -> !YearMonth.from(due).isBefore(YearMonth.from(from)))
+                .filter(due -> !paidWithoutNumber.contains(YearMonth.from(due)))
+                .toList();
+        return open.isEmpty() ? Optional.empty() : Optional.of(new OpenDebt(lines, keysOf(lines), open));
+    }
+
+    /** O apelido entra ao lado do descritivo porque é ele que a projeção mostra. */
+    private static Set<String> keysOf(List<Line> plan) {
+        return plan.stream()
+                .flatMap(l -> Stream.of(l.tx().getDescription(), l.tx().displayDescription())
+                        .map(d -> installmentKey(d, l.total())))
+                .collect(Collectors.toUnmodifiableSet());
+    }
+
+    /** Uma parcela por mês, sempre; da série vêm só o dia que a pessoa escolheu e o fim. */
+    private static Rhythm planRhythm(RecurringSeries series, List<Line> lines) {
+        boolean chosen = series != null && series.getSource() == RecurringSeries.Source.USER
+                && series.getAnchorDay() != null;
+        return new Rhythm(RecurringSeries.Cadence.MONTHLY, chosen ? series.getAnchorDay()
+                : (short) RecurrenceDetectionService.circularAnchor(distinctDays(lines)),
+                series != null ? series.getEndsAt() : null);
+    }
+
+    /**
+     * O ritmo da dívida sem número. O da série serve quando ela é só esta dívida
+     * ou quando a pessoa a agendou. Misturada, o ritmo sai das linhas da dívida:
+     * outro contrato ou as compras na mesma loja não mudam quando ela cobra.
+     * IRREGULAR não é ritmo a manter.
      */
     private static Rhythm rhythmOf(RecurringSeries series, List<Line> lines, boolean whole) {
         RecurringSeries.Cadence ofSeries = series.getCadence();
@@ -181,15 +268,16 @@ public class RecurringDebtResolver {
                 && (series.getSource() == RecurringSeries.Source.USER || whole)) {
             return Rhythm.of(series);
         }
-        List<LocalDate> days = RecurrenceDetectionService.recentDays(
-                lines.stream().map(Line::day).distinct().sorted().toList());
-        RecurringSeries.Cadence cadence = lines.get(0).number() != null
-                ? RecurringSeries.Cadence.MONTHLY
-                : unnumberedCadence(ofSeries, days);
+        List<LocalDate> days = distinctDays(lines);
+        RecurringSeries.Cadence cadence = unnumberedCadence(ofSeries, days);
         boolean anchored = cadence == RecurringSeries.Cadence.MONTHLY
                 || cadence == RecurringSeries.Cadence.QUARTERLY;
         return new Rhythm(cadence, anchored ? (short) RecurrenceDetectionService.circularAnchor(days) : null,
                 series.getEndsAt());
+    }
+
+    private static List<LocalDate> distinctDays(List<Line> lines) {
+        return RecurrenceDetectionService.recentDays(lines.stream().map(Line::day).distinct().sorted().toList());
     }
 
     /**
@@ -302,19 +390,26 @@ public class RecurringDebtResolver {
      * está no fim da sequência que parte dela; a parcela vista além de um buraco
      * foi adiantada, e não quita as do meio.
      */
-    private static List<LocalDate> owedInstallments(Rhythm rhythm, List<Line> lines, int total) {
-        Set<Integer> seen = lines.stream().map(Line::number).collect(Collectors.toSet());
-        int current = lines.stream().mapToInt(Line::number).min().orElseThrow();
-        while (seen.contains(current + 1)) current++;
-        int reached = current;
-        LocalDate due = lastDay(lines.stream().filter(l -> l.number() <= reached).toList());
+    private static List<LocalDate> owedInstallments(Rhythm rhythm, List<Line> lines) {
+        Map<Integer, LocalDate> paidOn = lines.stream().collect(Collectors.toMap(Line::number, Line::day,
+                (a, b) -> a.isAfter(b) ? a : b));
+        int reached = reached(lines);
+        YearMonth last = InstallmentCalendar.monthOf(paidOn, reached);
         List<LocalDate> owed = new ArrayList<>();
-        for (int number = reached + 1; number <= total; number++) {
-            due = rhythm.dueAfter(due);
-            if (due == null) break;
-            if (!seen.contains(number)) owed.add(due);
+        for (int number = reached + 1; number <= lines.get(0).total(); number++) {
+            LocalDate due = InstallmentCalendar.dayIn(last.plusMonths(number - reached), rhythm.anchorDay());
+            if (rhythm.endsAt() != null && due.isAfter(rhythm.endsAt())) break;
+            if (!paidOn.containsKey(number)) owed.add(due);
         }
         return owed;
+    }
+
+    /** A última parcela da sequência que parte da menor vista. */
+    private static int reached(List<Line> lines) {
+        Set<Integer> seen = lines.stream().map(Line::number).collect(Collectors.toSet());
+        int current = Collections.min(seen);
+        while (seen.contains(current + 1)) current++;
+        return current;
     }
 
     /** Dívida sem número de parcela: vence a cada ciclo, até o fim da janela. */
@@ -327,12 +422,32 @@ public class RecurringDebtResolver {
         return dates;
     }
 
+    private static List<LocalDate> until(List<LocalDate> dates, LocalDate to) {
+        return dates.stream().filter(d -> !d.isAfter(to)).toList();
+    }
+
     /**
-     * O valor da série serve quando ela é só esta dívida (e respeita o que a
-     * pessoa editou); misturada, vale a mediana das cobranças recentes da dívida.
+     * O valor da série é o que a pessoa informou para esta dívida? Editar só o
+     * dia também passa a série para ela, com o valor que a varredura tinha
+     * posto, e esse é sempre o de uma cobrança: o de outra linha não é o desta
+     * dívida, e o de uma parcela antiga não é o da próxima.
      */
-    private static BigDecimal amountOf(RecurringSeries series, List<Line> lines, boolean whole) {
-        if (whole) return series.getExpectedAmount().abs();
+    private static boolean amountIsGiven(RecurringSeries series, List<Line> lines, List<BankTransaction> linked) {
+        if (series.getSource() != RecurringSeries.Source.USER) return false;
+        Set<UUID> own = lines.get(0).number() != null ? Set.of()
+                : lines.stream().map(l -> l.tx().getId()).collect(Collectors.toSet());
+        return linked.stream().filter(tx -> !own.contains(tx.getId()))
+                .noneMatch(tx -> tx.getAmount().abs().compareTo(series.getExpectedAmount().abs()) == 0);
+    }
+
+    /**
+     * O valor pelo extrato. O plano numerado segue a última parcela, como na
+     * projeção. Sem número, o valor da série serve quando ela é só esta dívida;
+     * misturada, vale a mediana das cobranças recentes da dívida.
+     */
+    private static BigDecimal amountOf(RecurringSeries series, List<Line> lines, int whole) {
+        if (lines.get(0).number() != null) return latestInstallment(lines);
+        if (lines.size() == whole) return series.getExpectedAmount().abs();
         List<BigDecimal> recent = lines.stream()
                 .sorted(Comparator.comparing(Line::day).reversed()
                         .thenComparing(l -> l.tx().getAmount()))
@@ -341,20 +456,27 @@ public class RecurringDebtResolver {
         return recent.get(recent.size() / 2);
     }
 
+    private static BigDecimal latestInstallment(List<Line> lines) {
+        int reached = reached(lines);
+        return lines.stream().filter(l -> l.number() == reached)
+                .max(Comparator.comparing(Line::day)).map(RecurringDebtResolver::charged).orElseThrow();
+    }
+
     private static LocalDate lastDay(List<Line> lines) {
         return lines.stream().map(Line::day).max(Comparator.naturalOrder()).orElseThrow();
     }
 
-    private Map<UUID, List<BankTransaction>> linkedTransactions(UUID userId, List<RecurringSeries> series) {
-        List<RecurringSeriesLink> links = linkRepository.findAllBySeriesIdIn(
-                series.stream().map(RecurringSeries::getId).toList());
-        if (links.isEmpty()) return Map.of();
-        Map<UUID, BankTransaction> byId = bankTransactionRepository.findAllByUserIdAndIdIn(userId,
-                        links.stream().map(RecurringSeriesLink::getBankTransactionId).toList()).stream()
+    private Map<UUID, List<BankTransaction>> linkedTransactions(List<RecurringSeries> series,
+                                                                List<BankTransaction> statement) {
+        Map<UUID, List<BankTransaction>> linked = new HashMap<>();
+        if (series.isEmpty()) return linked;
+        Map<UUID, BankTransaction> byId = statement.stream()
                 .collect(Collectors.toMap(BankTransaction::getId, Function.identity()));
-        return links.stream()
-                .filter(link -> byId.containsKey(link.getBankTransactionId()))
-                .collect(Collectors.groupingBy(RecurringSeriesLink::getSeriesId,
-                        Collectors.mapping(link -> byId.get(link.getBankTransactionId()), Collectors.toList())));
+        for (RecurringSeriesLink link : linkRepository.findAllBySeriesIdIn(
+                series.stream().map(RecurringSeries::getId).toList())) {
+            BankTransaction tx = byId.get(link.getBankTransactionId());
+            if (tx != null) linked.computeIfAbsent(link.getSeriesId(), id -> new ArrayList<>()).add(tx);
+        }
+        return linked;
     }
 }

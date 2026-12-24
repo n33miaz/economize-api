@@ -5,6 +5,7 @@ import br.com.economize.model.BankTransaction;
 import br.com.economize.model.User;
 import br.com.economize.repository.BankTransactionRepository;
 import br.com.economize.repository.UserRepository;
+import br.com.economize.service.recurrence.InstallmentCalendar;
 import br.com.economize.service.recurrence.MerchantKeyExtractor;
 import br.com.economize.service.statement.category.DebtClassifier;
 import lombok.RequiredArgsConstructor;
@@ -19,6 +20,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * Quantas parcelas faltam, e até quando — EC-213 e EC-217.
@@ -41,8 +43,10 @@ import java.util.Map;
  * <p>Do dia 9 de agosto para o dia 3 de setembro vão 25 dias; do dia 3 ao dia
  * 9 de outubro, 36. <b>Nenhum intervalo é "um mês".</b> Mas o MÊS avança
  * exatamente um por parcela — agosto, setembro, outubro — porque é isso que
- * uma parcela é: uma por fatura. Projetar dia daria uma data errada com cara
- * de precisa; projetar mês dá a resposta que a pergunta tinha.
+ * uma parcela é: uma por fatura. A que cai uns dias antes da virada continua
+ * sendo a do mês seguinte (ver {@link InstallmentCalendar}). Projetar dia daria
+ * uma data errada com cara de precisa; projetar mês dá a resposta que a pergunta
+ * tinha.
  *
  * <p><b>Os dois centavos.</b> A parcela 1 é R$ 199,98 e as outras duas são
  * R$ 199,96 — o arredondamento da divisão sobra na primeira. Uma projeção que
@@ -150,7 +154,8 @@ public class InstallmentProjectionService {
 
         // O MÊS avança um por parcela — uma por fatura. Projetar dia daria uma
         // data errada com cara de precisa (ver o javadoc da classe)
-        YearMonth mesDaUltimaVista = YearMonth.from(ultima.date());
+        YearMonth mesDaUltimaVista = InstallmentCalendar.monthOf(
+                balde.stream().collect(Collectors.toMap(Seen::number, Seen::date)), ultima.number());
         YearMonth ultimoMes = mesDaUltimaVista.plusMonths(faltam);
         YearMonth primeiroMes = YearMonth.from(primeira.date()).minusMonths(primeira.number() - 1L);
 

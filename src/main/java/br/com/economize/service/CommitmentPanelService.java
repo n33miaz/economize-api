@@ -7,7 +7,6 @@ import br.com.economize.model.IncomeSource;
 import br.com.economize.model.User;
 import br.com.economize.repository.IncomeSourceRepository;
 import br.com.economize.repository.UserRepository;
-import br.com.economize.service.recurrence.MerchantKeyExtractor;
 import br.com.economize.service.recurrence.RecurringDebtResolver;
 import br.com.economize.service.wish.IncomePatternService;
 import org.springframework.beans.factory.annotation.Value;
@@ -39,7 +38,7 @@ import java.util.UUID;
  * <li><b>Parcelas</b> vêm da projeção por mês do
  * {@link InstallmentProjectionService} (que já respeita {@code countsInTotals}
  * e estornos de linha inteira).</li>
- * <li><b>Dívidas recorrentes</b> (financiamento, empréstimo, consórcio,
+ * <li><b>Dívidas</b> (plano longo, financiamento, empréstimo, consórcio,
  * rotativo, parcelamento de fatura e prestação) vêm do
  * {@link RecurringDebtResolver}, que diz quanto cada uma cobra e quando vence. A
  * que a projeção já contou fica de fora — contá-la nas duas cobraria duas
@@ -51,7 +50,8 @@ import java.util.UUID;
  * das parcelas contaria a mesma compra duas vezes. A parte da fatura que vira
  * dívida (rotativo e parcelamento de fatura) entra pelas recorrências.
  *
- * <p><b>Mês corrente é parcial:</b> conta o que ainda vai cair a partir de hoje.
+ * <p><b>Mês corrente é parcial:</b> conta o que ainda vai cair a partir de hoje e
+ * a parcela numerada do mês que o extrato ainda não mostra.
  * O que já saiu este mês está no extrato, e somá-lo exigiria separar a parcela
  * já paga da projetada — os meses seguintes são cheios.
  */
@@ -69,12 +69,6 @@ public class CommitmentPanelService {
 
     /** Abaixo disto o limite é zero na prática, e o expoente estoura a conta. */
     private static final BigDecimal MIN_THRESHOLD = new BigDecimal("0.000001");
-
-    /**
-     * Folga de valor do agendamento à mão ainda sem lançamento, a mesma com que a
-     * varredura concilia série de valor fixo.
-     */
-    private static final BigDecimal SCHEDULED_BAND = new BigDecimal("0.15");
 
     private final InstallmentProjectionService installmentProjectionService;
     private final RecurringDebtResolver recurringDebtResolver;
@@ -132,14 +126,17 @@ public class CommitmentPanelService {
         YearMonth atual = YearMonth.from(today);
         YearMonth ultimo = atual.plusMonths(horizonte - 1L);
 
-        Map<YearMonth, BigDecimal> parcelas = new HashMap<>();
         // Os parcelamentos em aberto que a projeção conta: a mesma dívida, vista
-        // como recorrência, não pode entrar de novo
-        List<InstallmentProjectionService.Series> projetadas = new ArrayList<>();
-        for (InstallmentProjectionService.Series serie :
-                installmentProjectionService.overviewFor(user.getEmail(), atual).series()) {
-            if (serie.finished() || serie.remaining() <= 0) continue;
-            projetadas.add(serie);
+        // pelo resolvedor, não pode entrar de novo
+        List<InstallmentProjectionService.Series> projetadas =
+                installmentProjectionService.overviewFor(user.getEmail(), atual).series().stream()
+                        .filter(serie -> !serie.finished() && serie.remaining() > 0).toList();
+        List<RecurringDebtResolver.RecurringDebt> devidas =
+                recurringDebtResolver.debtsOf(user.getId(), today, ultimo.atEndOfMonth());
+
+        Map<YearMonth, BigDecimal> parcelas = new HashMap<>();
+        for (InstallmentProjectionService.Series serie : projetadas) {
+            BigDecimal valor = valorDaParcela(serie, projetadas, devidas);
             // A última vista é `remaining` meses antes da última: daí em diante,
             // uma parcela por mês (a projeção é por mês, não por dia)
             YearMonth vista = YearMonth.parse(serie.lastMonth()).minusMonths(serie.remaining());
@@ -148,14 +145,13 @@ public class CommitmentPanelService {
                 // Mês já passado sem a parcela no extrato não é "a vencer":
                 // provavelmente caiu e ainda não foi importada
                 if (mes.isBefore(atual) || mes.isAfter(ultimo)) continue;
-                parcelas.merge(mes, serie.installmentAmount(), BigDecimal::add);
+                parcelas.merge(mes, valor, BigDecimal::add);
             }
         }
 
         Map<YearMonth, BigDecimal> dividas = new HashMap<>();
-        for (RecurringDebtResolver.RecurringDebt divida :
-                recurringDebtResolver.debtsOf(user.getId(), today, ultimo.atEndOfMonth())) {
-            if (jaProjetada(divida, projetadas)) continue;
+        for (RecurringDebtResolver.RecurringDebt divida : devidas) {
+            if (projetadas.stream().anyMatch(serie -> mesmaDivida(divida, serie))) continue;
             for (LocalDate vencimento : divida.dueDates()) {
                 dividas.merge(YearMonth.from(vencimento), divida.amount(), BigDecimal::add);
             }
@@ -242,22 +238,26 @@ public class CommitmentPanelService {
     }
 
     /**
-     * A projeção de parcelas já conta esta dívida? Decide a identidade do
-     * parcelamento, não o valor: a parcela que varia tem um valor na projeção (a
-     * última) e outro na recorrência (a mediana).
-     *
-     * <p>O agendamento à mão ainda sem lançamento não tem parcela para comparar.
-     * Para ele valem a chave da cobrança e o valor declarado, os dois sinais que
-     * a varredura usará para conciliá-lo.
+     * O valor que a pessoa informou vence o do extrato, como nos planos longos.
+     * Duas compras iguais na mesma loja têm uma identidade só, e aí o valor
+     * informado contaria duas vezes: cada uma fica com o que cobra.
      */
-    private static boolean jaProjetada(RecurringDebtResolver.RecurringDebt divida,
-                                       List<InstallmentProjectionService.Series> projetadas) {
-        return projetadas.stream().anyMatch(p -> divida.linked()
-                ? divida.installmentKeys().contains(
-                        RecurringDebtResolver.installmentKey(p.description(), p.total()))
-                : divida.merchantKey().equals(MerchantKeyExtractor.deriveKey(p.description()))
-                        && p.installmentAmount().subtract(divida.amount()).abs()
-                        .compareTo(divida.amount().multiply(SCHEDULED_BAND)) <= 0);
+    private static BigDecimal valorDaParcela(InstallmentProjectionService.Series serie,
+                                             List<InstallmentProjectionService.Series> projetadas,
+                                             List<RecurringDebtResolver.RecurringDebt> devidas) {
+        return devidas.stream()
+                .filter(RecurringDebtResolver.RecurringDebt::amountGiven)
+                .filter(divida -> mesmaDivida(divida, serie))
+                .filter(divida -> projetadas.stream().filter(p -> mesmaDivida(divida, p)).count() == 1)
+                .map(RecurringDebtResolver.RecurringDebt::amount)
+                .findFirst().orElse(serie.installmentAmount());
+    }
+
+    /** Decide a identidade do parcelamento, não o valor, que varia e pode ser editado. */
+    private static boolean mesmaDivida(RecurringDebtResolver.RecurringDebt divida,
+                                       InstallmentProjectionService.Series serie) {
+        return divida.installmentKeys().contains(
+                RecurringDebtResolver.installmentKey(serie.description(), serie.total()));
     }
 
     private static BigDecimal scale2(BigDecimal value) {
