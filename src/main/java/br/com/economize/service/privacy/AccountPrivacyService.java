@@ -4,9 +4,8 @@ import br.com.economize.model.User;
 import br.com.economize.repository.UserRepository;
 import br.com.economize.security.SessionVersionService;
 import br.com.economize.service.MfaService;
-import br.com.economize.service.connector.pluggy.PluggyClient;
+import br.com.economize.service.connector.pluggy.PluggyItemRevoker;
 import jakarta.persistence.EntityManager;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -31,7 +30,6 @@ import java.util.List;
  * conta some daqui do mesmo jeito (o item órfão expira lá por inatividade) —
  * a mesma regra do desvincular de uma conexão só.
  */
-@Slf4j
 @Service
 public class AccountPrivacyService {
 
@@ -43,7 +41,7 @@ public class AccountPrivacyService {
     private final NamedParameterJdbcTemplate jdbc;
     private final EntityManager entityManager;
     private final TransactionTemplate transaction;
-    private final ObjectProvider<PluggyClient> pluggyClient;
+    private final ObjectProvider<PluggyItemRevoker> pluggyRevoker;
 
     public AccountPrivacyService(UserRepository userRepository,
                                  PasswordEncoder passwordEncoder,
@@ -53,7 +51,7 @@ public class AccountPrivacyService {
                                  NamedParameterJdbcTemplate jdbc,
                                  EntityManager entityManager,
                                  PlatformTransactionManager transactionManager,
-                                 ObjectProvider<PluggyClient> pluggyClient) {
+                                 ObjectProvider<PluggyItemRevoker> pluggyRevoker) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.mfaService = mfaService;
@@ -62,7 +60,7 @@ public class AccountPrivacyService {
         this.jdbc = jdbc;
         this.entityManager = entityManager;
         this.transaction = new TransactionTemplate(transactionManager);
-        this.pluggyClient = pluggyClient;
+        this.pluggyRevoker = pluggyRevoker;
     }
 
     public void deleteAccount(String email, String password, String code) {
@@ -100,26 +98,7 @@ public class AccountPrivacyService {
             eraser.eraseAll(user.getId());
             return itemIds;
         });
-        revokeAtPluggy(pluggyItemIds);
-    }
-
-    private void revokeAtPluggy(List<String> itemIds) {
-        if (itemIds == null || itemIds.isEmpty()) return;
-        PluggyClient client = pluggyClient.getIfAvailable();
-        if (client == null || !client.isConfigured()) return;
-        try {
-            String apiKey = client.authenticate();
-            for (String itemId : itemIds) {
-                try {
-                    client.deleteItem(apiKey, itemId);
-                } catch (Exception e) {
-                    // sem id e sem corpo no log: identificador de terceiro e possível credencial
-                    log.warn("Conta excluída, mas o Pluggy não confirmou a remoção de um item ({})",
-                            e.getClass().getSimpleName());
-                }
-            }
-        } catch (Exception e) {
-            log.warn("Conta excluída, mas não foi possível falar com o Pluggy ({})", e.getClass().getSimpleName());
-        }
+        // sem o conector ligado não há bean, nem o que revogar
+        pluggyRevoker.ifAvailable(revoker -> revoker.revoke(pluggyItemIds));
     }
 }
