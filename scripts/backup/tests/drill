@@ -1,0 +1,248 @@
+#!/usr/bin/env bash
+# Ensaio de restauração: copia um banco de mentira, restaura e compara.
+#
+#   drill            todos os casos, quatro por vez
+#   drill <caso>...  só os citados
+#
+# Precisa de um Postgres descartável em PG* (com permissão de criar banco) e de
+# DRILL_SOURCE_DB: um banco já migrado, em que este ensaio grava a semente.
+# Cada caso usa o próprio banco de destino, então podem correr juntos.
+set -euo pipefail
+
+aqui=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+backup="$aqui/../backup"
+restore="$aqui/../restore"
+casos=(ida_e_volta extensao_no_public plataforma arquivo_danificado arquivo_cortado
+  chave_errada destino_ocupado dump_interrompido restauracao_interrompida
+  versao_diferente conexao_nao_impressa sem_destino_publico
+  rotulo_no_nome)
+
+falhar() { echo "  $*" >&2; exit 1; }
+sql() { psql -XAtq -v ON_ERROR_STOP=1 -d "$1" -c "$2"; }
+
+# Uma linha por tabela: nome, linhas e resumo do conteúdo
+retrato() {
+  local t
+  sql "$1" "select quote_ident(tablename) from pg_tables where schemaname = 'public' order by 1" |
+    while read -r t; do
+      sql "$1" "select '$t', count(*), md5(coalesce(string_agg(t::text, '|' order by t::text collate \"C\"), '')) from public.$t t" < /dev/null
+    done
+}
+# O \restrict do pg_dump leva uma chave sorteada a cada execução. E o Postgres
+# reescreve as conversões de um CHECK ao recriá-lo: ARRAY['A'::varchar]::text[]
+# vira ARRAY['A'::varchar::text], que é a mesma regra. Só nelas o texto muda.
+esquema() {
+  pg_dump -s -n public --no-owner --no-acl "$1" | grep -vE '^\\(un)?restrict ' |
+    sed -E '/ CHECK /s/::(character varying|text)(\[\])?|[()]//g'
+}
+historico() { sql "$1" "select * from public.flyway_schema_history order by installed_rank"; }
+tabelas() { sql "$1" "select count(*) from pg_tables where schemaname not in ('pg_catalog', 'information_schema')"; }
+
+copiar() { # banco -> imprime o caminho da cópia
+  BACKUP_DIR=$(mktemp -d -p "$DRILL_TMP")
+  export BACKUP_DIR
+  PGDATABASE=$1 "$backup" > "$BACKUP_DIR.log" 2>&1 || falhar "backup falhou: $(cat "$BACKUP_DIR.log")"
+  find "$BACKUP_DIR" -type f
+}
+restaurar() { PGDATABASE=$1 BACKUP_IDENTITY_FILE=${3:-$DRILL_TMP/chave} "$restore" "$2" 2>&1; }
+
+# Falhar não basta: tem de ser pelo motivo certo, e sem deixar nada no destino
+recusa() { # banco arquivo motivo [chave]
+  local saida
+  if saida=$(restaurar "$1" "$2" "${4:-}"); then falhar "a restauração deveria ter falhado"; fi
+  grep -qF -- "$3" <<<"$saida" || falhar "motivo inesperado: $saida"
+}
+comparar() { # origem destino
+  diff <(retrato "$1") <(retrato "$2") >&2 || falhar "as linhas não batem"
+  diff <(historico "$1") <(historico "$2") >&2 || falhar "flyway_schema_history não bate"
+  diff <(esquema "$1") <(esquema "$2") >&2 || falhar "o esquema não bate"
+}
+
+caso_ida_e_volta() {
+  local arquivo cabecalho
+  arquivo=$(copiar "$DRILL_SOURCE_DB")
+  [[ $(basename "$arquivo") =~ ^economize-db-[a-z0-9-]+-[0-9]{8}T[0-9]{6}Z\.dump\.age$ ]] || falhar "nome ou sobra inesperada: $arquivo"
+  cabecalho=$(head -c 21 "$arquivo")
+  [ "$cabecalho" = "age-encryption.org/v1" ] || falhar "a cópia não está cifrada"
+  if grep -qaE 'PGDMP|MARCADOR-DO-ENSAIO' "$arquivo"; then falhar "há conteúdo em claro"; fi
+  [ "$(stat -c %a "$arquivo")" = 600 ] || falhar "outros usuários leem a cópia"
+  restaurar "$destino" "$arquivo"
+  comparar "$DRILL_SOURCE_DB" "$destino"
+  echo "  $(retrato "$destino" | wc -l) tabelas, $(retrato "$destino" | awk -F'|' '{s += $2} END {print s}') linhas, $(historico "$destino" | wc -l) migrations, cópia de $(stat -c %s "$arquivo") bytes"
+}
+caso_extensao_no_public() {
+  restaurar "$destino" "$(copiar "$DRILL_PUBLIC_DB")"
+  comparar "$DRILL_PUBLIC_DB" "$destino"
+}
+# Projeto novo do Supabase já nasce com as tabelas da plataforma
+caso_plataforma() {
+  sql "$destino" 'create schema auth; create table auth.users (id int); create schema extensions; create extension "uuid-ossp" schema extensions'
+  restaurar "$destino" "$DRILL_COPIA"
+  comparar "$DRILL_SOURCE_DB" "$destino"
+}
+caso_arquivo_danificado() {
+  local ruim="$DRILL_TMP/danificado.dump.age" meio byte
+  cp "$DRILL_COPIA" "$ruim"
+  meio=$(($(stat -c %s "$ruim") / 2))
+  byte=$(od -An -tu1 -j "$meio" -N 1 "$ruim")
+  printf '%b' "\\x$(printf %02x $((byte ^ 255)))" | dd of="$ruim" bs=1 seek="$meio" conv=notrunc status=none
+  recusa "$destino" "$ruim" "não abriu"
+  [ "$(tabelas "$destino")" = 0 ] || falhar "sobrou tabela no destino"
+}
+caso_arquivo_cortado() {
+  local ruim="$DRILL_TMP/cortado.dump.age"
+  head -c -1 "$DRILL_COPIA" > "$ruim"
+  recusa "$destino" "$ruim" "não abriu"
+  [ "$(tabelas "$destino")" = 0 ] || falhar "sobrou tabela no destino"
+}
+caso_chave_errada() {
+  age-keygen -o "$DRILL_TMP/outra" 2> /dev/null
+  recusa "$destino" "$DRILL_COPIA" "não abriu" "$DRILL_TMP/outra"
+  [ "$(tabelas "$destino")" = 0 ] || falhar "sobrou tabela no destino"
+}
+caso_destino_ocupado() {
+  sql "$destino" "create table ocupada as select 7 as n"
+  recusa "$destino" "$DRILL_COPIA" "não está vazio"
+  [ "$(tabelas "$destino") $(sql "$destino" 'select n from ocupada')" = "1 7" ] || falhar "o destino mudou"
+  # Tabela fora do public também conta
+  sql "$destino" "create schema outro; alter table ocupada set schema outro"
+  recusa "$destino" "$DRILL_COPIA" "não está vazio"
+}
+# pg_dump de mentira: anuncia a versão $1 e, ao copiar, morre no meio
+dump_falso() {
+  local pasta
+  pasta=$(mktemp -d -p "$DRILL_TMP")
+  cat > "$pasta/pg_dump" << FIM
+#!/bin/sh
+[ "\$1" = --version ] && { echo "pg_dump (PostgreSQL) $1"; exit 0; }
+printf PGDMP-pela-metade
+echo "falha em \$PGDATABASE" >&2
+exit 1
+FIM
+  chmod +x "$pasta/pg_dump"
+  echo "$pasta"
+}
+backup_recusa() { # motivo
+  local saida
+  if saida=$("$backup" 2>&1); then falhar "o backup deveria ter falhado"; fi
+  grep -qF -- "$1" <<<"$saida" || falhar "motivo inesperado: $saida"
+  if grep -qF -- "$PGDATABASE" <<<"$saida"; then falhar "a saída mostra a conexão"; fi
+  [ -z "$(ls -A "$BACKUP_DIR")" ] || falhar "sobrou arquivo: $(ls -A "$BACKUP_DIR")"
+}
+caso_dump_interrompido() {
+  BACKUP_DIR=$(mktemp -d -p "$DRILL_TMP"); export BACKUP_DIR
+  PATH="$(dump_falso "$(psql -XAtq -d "$DRILL_SOURCE_DB" -c 'show server_version')"):$PATH" PGDATABASE=$DRILL_SOURCE_DB backup_recusa "cópia falhou"
+}
+# pg_restore que entrega o SQL inteiro e só então acusa erro: o pior momento
+caso_restauracao_interrompida() {
+  local pasta verdadeiro
+  pasta=$(mktemp -d -p "$DRILL_TMP")
+  verdadeiro=$(command -v pg_restore)
+  cat > "$pasta/pg_restore" << FIM
+#!/bin/sh
+"$verdadeiro" "\$@" || exit
+case "\$*" in *--use-list*) exit 1 ;; esac
+FIM
+  chmod +x "$pasta/pg_restore"
+  PATH="$pasta:$PATH" recusa "$destino" "$DRILL_COPIA" "foi desfeita"
+  [ "$(tabelas "$destino")" = 0 ] || falhar "sobrou tabela no destino"
+}
+caso_versao_diferente() {
+  BACKUP_DIR=$(mktemp -d -p "$DRILL_TMP"); export BACKUP_DIR
+  PATH="$(dump_falso 9.6):$PATH" PGDATABASE=$DRILL_SOURCE_DB backup_recusa "mesma versão"
+}
+caso_conexao_nao_impressa() {
+  local saida segredo
+  BACKUP_DIR=$(mktemp -d -p "$DRILL_TMP"); export BACKUP_DIR
+  saida=$(PGHOST=127.0.0.9 PGPORT=1 PGUSER=usuario-x PGPASSWORD=senha-x PGDATABASE=banco-x "$backup" 2>&1) && falhar "deveria ter falhado"
+  grep -qF "não conectou" <<<"$saida" || falhar "motivo inesperado: $saida"
+  # O rótulo padrão é o nome do banco; com outro, nada na saída o repete
+  saida+=$(BACKUP_LABEL=ensaio PGDATABASE=$DRILL_SOURCE_DB "$backup" 2>&1)
+  for segredo in 127.0.0.9 usuario-x senha-x banco-x "$DRILL_SOURCE_DB"; do
+    if grep -qF -- "$segredo" <<<"$saida"; then falhar "a saída mostra a conexão"; fi
+  done
+  # Um valor que contém outro sai inteiro
+  saida=$(
+    # shellcheck source-path=SCRIPTDIR source=../lib.sh
+    . "$aqui/../lib.sh"
+    export PGHOST=servidor-x PGDATABASE=banco PGUSER=banco-dono PGPASSWORD=banco-dono-senha
+    esconder_conexao <<<"banco-dono-senha banco-dono banco servidor-x" 2>&1
+  )
+  [ "$saida" = "*** *** *** ***" ] || falhar "sobrou parte de um valor: $saida"
+}
+# O repositório é público: nem a cópia nem a chave privada podem parar nele
+caso_sem_destino_publico() {
+  local saida
+  if saida=$(BACKUP_DIR=$aqui PGDATABASE=$DRILL_SOURCE_DB "$backup" 2>&1); then falhar "aceitou gravar no repositório"; fi
+  grep -qF "repositório" <<<"$saida" || falhar "motivo inesperado: $saida"
+  # O git não diz que é repositório nem que não é: na dúvida, recusa
+  BACKUP_DIR="$(mktemp -d -p "$DRILL_TMP")/copias"; export BACKUP_DIR
+  mkdir "$BACKUP_DIR"
+  echo ilegivel > "$BACKUP_DIR/../.git"
+  PGDATABASE=$DRILL_SOURCE_DB backup_recusa "não confirmou"
+  BACKUP_DIR=$(mktemp -d -p "$DRILL_TMP"); export BACKUP_DIR
+  BACKUP_RECIPIENT=$(grep '^AGE-SECRET-KEY' "$DRILL_TMP/chave") PGDATABASE=$DRILL_SOURCE_DB backup_recusa "chave PÚBLICA"
+}
+caso_rotulo_no_nome() {
+  local arquivo antigo ruim
+  arquivo=$(BACKUP_LABEL=outro-banco copiar "$DRILL_SOURCE_DB")
+  [[ $(basename "$arquivo") =~ ^economize-db-outro-banco-[0-9]{8}T[0-9]{6}Z\.dump\.age$ ]] || falhar "nome inesperado: $arquivo"
+  BACKUP_DIR=$(mktemp -d -p "$DRILL_TMP"); export BACKUP_DIR
+  for ruim in Outro outro_banco ../outro "outro banco"; do
+    BACKUP_LABEL=$ruim PGDATABASE=$DRILL_SOURCE_DB backup_recusa "BACKUP_LABEL"
+  done
+  # Cópia com o nome de antes do rótulo continua restaurando
+  antigo="$DRILL_TMP/economize-db-20260101T030000Z.dump.age"
+  cp "$arquivo" "$antigo"
+  restaurar "$destino" "$antigo"
+  comparar "$DRILL_SOURCE_DB" "$destino"
+}
+
+if [ "${1:-}" = --um ]; then
+  inicio=$(date +%s%N)
+  destino="drill_${2}_$DRILL_ID"
+  # Fora de um "if": dentro dele o bash desliga o -e do caso inteiro
+  set +e
+  saida=$(
+    set -e
+    exec 2>&1
+    psql -XAtq -d "$DRILL_SOURCE_DB" -c "create database $destino template template0"
+    "caso_$2"
+  )
+  rc=$?
+  set -e
+  if [ "$rc" = 0 ]; then situacao="ok   "; else situacao=FALHA; fi
+  psql -XAtq -d "$DRILL_SOURCE_DB" -c "drop database if exists $destino" || true
+  printf '%s %s (%d ms)\n%s' "$situacao" "$2" $((($(date +%s%N) - inicio) / 1000000)) "${saida:+$saida
+}"
+  [ "$situacao" != FALHA ]
+  exit
+fi
+
+: "${DRILL_SOURCE_DB:?diga em DRILL_SOURCE_DB qual banco migrado usar}"
+DRILL_TMP=$(mktemp -d)
+DRILL_ID=$$
+DRILL_PUBLIC_DB="drill_public_$$"
+export DRILL_SOURCE_DB DRILL_TMP DRILL_ID DRILL_PUBLIC_DB
+limpar() {
+  # Não apaga a pasta: nenhum teste daqui remove pasta inteira
+  echo "arquivos do ensaio, só com dado inventado: $DRILL_TMP"
+  psql -XAtq -d "$DRILL_SOURCE_DB" -c "drop database if exists $DRILL_PUBLIC_DB" 2> /dev/null || true
+}
+trap limpar EXIT
+
+age-keygen -o "$DRILL_TMP/chave" 2> /dev/null
+BACKUP_RECIPIENT=$(age-keygen -y "$DRILL_TMP/chave")
+export BACKUP_RECIPIENT
+if [ "$(sql "$DRILL_SOURCE_DB" 'select count(*) from users')" = 0 ]; then
+  psql -Xq -v ON_ERROR_STOP=1 -d "$DRILL_SOURCE_DB" -f "$aqui/seed.sql"
+fi
+psql -XAtq -d postgres -c "create database $DRILL_PUBLIC_DB template \"$DRILL_SOURCE_DB\""
+sql "$DRILL_PUBLIC_DB" 'alter extension "uuid-ossp" set schema public'
+
+# Os casos de recusa partem da mesma cópia boa
+DRILL_COPIA=$(copiar "$DRILL_SOURCE_DB") || DRILL_COPIA="$DRILL_TMP/sem-copia"
+export DRILL_COPIA
+
+[ $# -gt 0 ] || set -- "${casos[@]}"
+printf '%s\n' "$@" | xargs -P 4 -I{} "$0" --um {} || { echo "o ensaio falhou"; exit 1; }

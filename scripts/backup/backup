@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Copia o banco para um arquivo cifrado. Ver docs/backup.md.
+#
+#   PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE   conexão, só pelo ambiente
+#   BACKUP_RECIPIENT                             chave PÚBLICA do age (age1...)
+#   BACKUP_DIR                                   pasta privada de destino
+#   BACKUP_LABEL                                 rótulo no nome do arquivo (padrão: o banco)
+#
+# O dump vai direto do pg_dump para o age: nada em claro toca o disco.
+set -euo pipefail
+umask 077
+
+raiz=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+# shellcheck source-path=SCRIPTDIR source=lib.sh
+. "$raiz/lib.sh"
+
+[ $# -eq 0 ] || uso_errado "este comando não recebe argumentos; tudo vem do ambiente"
+exigir_programas age pg_dump psql git
+exigir_conexao
+exigir_pasta
+
+[[ ${BACKUP_RECIPIENT:-} =~ ^age1[0-9a-z]+$ ]] ||
+  uso_errado "BACKUP_RECIPIENT tem de ser a chave PÚBLICA do age (começa com age1)"
+# Este repositório é público: cópia do banco não pode estar a um commit dele
+if resposta=$(LC_ALL=C git -C "$BACKUP_DIR" rev-parse --is-inside-work-tree 2>&1); then
+  uso_errado "BACKUP_DIR está dentro de um repositório git; escolha uma pasta privada fora dele"
+fi
+# Só serve o git dizer que não há repositório; qualquer outro erro é dúvida
+[[ $resposta == *"fatal: not a git repository (or any"* ]] ||
+  uso_errado "o git não confirmou que BACKUP_DIR está fora de um repositório: $resposta"
+
+# O nome do banco pode ter letra maiúscula ou "_"; o rótulo, não
+rotulo=${BACKUP_LABEL:-$(printf %s "${PGDATABASE,,}" | LC_ALL=C tr -c 'a-z0-9-' '-')}
+[[ ${#rotulo} -le 63 && $rotulo != *[!a-z0-9-]* ]] ||
+  uso_errado "BACKUP_LABEL só aceita a-z, 0-9 e hífen, até 63 caracteres"
+exigir_mesma_versao pg_dump
+
+nome="economize-db-$rotulo-$(date -u +%Y%m%dT%H%M%SZ).dump.age"
+[ ! -e "$BACKUP_DIR/$nome" ] || morrer "já existe uma cópia com o nome $nome"
+
+# Só ganha o nome definitivo depois de completa: se o pg_dump morre no meio, o
+# age ainda fecha um arquivo válido, e ele pareceria uma cópia boa
+parcial=$(mktemp "$BACKUP_DIR/.economize-db-parcial.XXXXXXXX")
+trap 'rm -f -- "${parcial:?}"' EXIT
+
+# Só o esquema da aplicação e a extensão que ela usa. Os esquemas do Supabase
+# (auth, storage...) já existem em qualquer projeto novo e são da plataforma.
+pg_dump -w --format=custom --schema=public --extension=uuid-ossp \
+  --no-owner --no-acl 2> >(esconder_conexao) |
+  age --encrypt --recipient "$BACKUP_RECIPIENT" > "$parcial" ||
+  morrer "a cópia falhou; nenhum arquivo foi deixado"
+
+mv -- "$parcial" "$BACKUP_DIR/$nome"
+trap - EXIT
+printf 'cópia pronta: %s\n' "$nome"
+printf 'bytes:  %s\nsha256: %s\n' \
+  "$(stat -c %s "$BACKUP_DIR/$nome")" "$(sha256sum < "$BACKUP_DIR/$nome" | cut -d' ' -f1)"

@@ -1,0 +1,147 @@
+name: Ensaio de restauração
+
+# Cópia de banco que nunca foi restaurada é só uma esperança. Aqui a volta
+# inteira roda com dado inventado e uma chave criada na hora: migrar, semear,
+# copiar, restaurar, comparar e subir a aplicação no banco restaurado.
+#
+# Não toca em produção, não usa segredo nenhum, não tem agenda e não publica
+# artefato: o repositório é público. Ver docs/backup.md.
+on:
+  push:
+    branches: ["develop"]
+    paths:
+      - "scripts/backup/**"
+      - "src/main/resources/db/migration/**"
+      - ".github/workflows/restore-drill.yml"
+  pull_request:
+    branches: ["develop", "homolog", "main"]
+    paths:
+      - "scripts/backup/**"
+      - "src/main/resources/db/migration/**"
+      - ".github/workflows/restore-drill.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: restore-drill-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scripts:
+    name: Scripts e rotação
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: shellcheck
+        run: shellcheck -x scripts/backup/{backup,restore,rotate,lib.sh} scripts/backup/tests/{drill,rotate-test}
+      - name: Rotação
+        run: scripts/backup/tests/rotate-test
+
+  drill:
+    name: Copiar e restaurar
+    # Versão fixa, e não "latest": esta imagem traz o cliente 16 do Postgres, e
+    # o backup exige a mesma versão principal do servidor abaixo
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: economize
+          POSTGRES_PASSWORD: economize
+          POSTGRES_DB: economize_drill
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U economize -d economize_drill"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: economize
+      PGPASSWORD: economize
+      DRILL_SOURCE_DB: economize_drill
+      # Valores de mentira, só para a aplicação subir
+      BRAPI_TOKEN: dummy
+      GEMINI_API_KEY: dummy
+      DB_USER: economize
+      DB_PASSWORD: economize
+      JWT_SECRET: ci_secret_ci_secret_ci_secret_ci_secret_
+      SPRING_FLYWAY_ENABLED: "true"
+      SPRING_JPA_HIBERNATE_DDL_AUTO: validate
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          java-version: "17"
+          distribution: temurin
+          cache: maven
+
+      - name: Instalar o age
+        # Binário da release oficial, preso ao resumo do arquivo: uma release
+        # trocada no lugar não passa
+        env:
+          AGE_VERSION: v1.4.0
+          AGE_SHA256: 63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/age.tar.gz" \
+            "https://github.com/FiloSottile/age/releases/download/$AGE_VERSION/age-$AGE_VERSION-linux-amd64.tar.gz"
+          echo "$AGE_SHA256  $RUNNER_TEMP/age.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/age.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"
+
+      - name: Empacotar
+        run: ./mvnw -B -q package -DskipTests
+
+      - name: Preparar as funções
+        run: |
+          cat > "$RUNNER_TEMP/subir.sh" <<'FIM'
+          # subir <banco>: a aplicação migra, valida o mapeamento e responde
+          log="$RUNNER_TEMP/boot-$1.log"
+          DB_URL="jdbc:postgresql://localhost:5432/$1" java -jar target/*.jar > "$log" 2>&1 &
+          pid=$!
+          for _ in $(seq 1 60); do
+            if curl -sf http://localhost:8080/actuator/health > /dev/null; then
+              kill "$pid"; wait "$pid" || true
+              echo "a aplicação subiu em $1"
+              exit 0
+            fi
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 2
+          done
+          echo "::error::a aplicação não subiu em $1"
+          tail -80 "$log"
+          exit 1
+          FIM
+
+      - name: Migrar um banco no formato do Supabase
+        # Lá a extensão já vem instalada, no esquema "extensions"
+        run: |
+          psql -Xq -v ON_ERROR_STOP=1 -d "$DRILL_SOURCE_DB" <<'SQL'
+          CREATE SCHEMA extensions;
+          CREATE EXTENSION "uuid-ossp" SCHEMA extensions;
+          ALTER DATABASE economize_drill SET search_path = "$user", public, extensions;
+          SQL
+          bash "$RUNNER_TEMP/subir.sh" "$DRILL_SOURCE_DB"
+
+      - name: Ensaio
+        run: scripts/backup/tests/drill
+
+      - name: Subir a aplicação no banco restaurado
+        # O caminho do docs/backup.md, passo a passo. O Flyway confere o
+        # checksum de cada migration e o Hibernate confere o mapeamento
+        run: |
+          mkdir "$RUNNER_TEMP/copias"
+          age-keygen -o "$RUNNER_TEMP/chave" 2> /dev/null
+          BACKUP_RECIPIENT=$(age-keygen -y "$RUNNER_TEMP/chave") \
+            BACKUP_DIR="$RUNNER_TEMP/copias" PGDATABASE="$DRILL_SOURCE_DB" scripts/backup/backup
+          psql -Xq -d "$DRILL_SOURCE_DB" -c 'CREATE DATABASE restaurado TEMPLATE template0'
+          BACKUP_IDENTITY_FILE="$RUNNER_TEMP/chave" PGDATABASE=restaurado \
+            scripts/backup/restore "$RUNNER_TEMP"/copias/*.dump.age
+          bash "$RUNNER_TEMP/subir.sh" restaurado
