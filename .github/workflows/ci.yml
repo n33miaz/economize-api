@@ -177,12 +177,91 @@ jobs:
         if: always()
         run: kill "$(cat app.pid)" 2>/dev/null || true
 
+  changes:
+    name: O que mudou
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      container: ${{ steps.diff.outputs.container }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # No PR o checkout é o commit de merge, e o primeiro pai dele é a base
+          fetch-depth: 2
+
+      - name: Comparar com a base
+        id: diff
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          base=HEAD^1
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            base=$BEFORE
+            # Sem o commit anterior (branch novo) não há com o que comparar:
+            # na dúvida, a imagem é conferida
+            if ! git fetch --quiet --depth=1 origin "$base"; then
+              echo "container=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          files=$(git diff --name-only "$base" HEAD -- Dockerfile .dockerignore pom.xml)
+          echo "Arquivos da imagem alterados: ${files:-nenhum}"
+          if [ -n "$files" ]; then
+            echo "container=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  container:
+    name: Imagem do container
+    needs: changes
+    # Só quando muda o que define a imagem; nos outros casos fica "skipped",
+    # que o ci-ok aceita
+    if: needs.changes.outputs.container == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Construir
+        run: docker build -t economize-api:ci .
+
+      - name: Conferir usuário, processo e início
+        # Não há banco: o endereço abaixo recusa a conexão, e parar nela é o fim
+        # esperado. Chegar até ali prova que o jar foi lido, que o classpath
+        # está inteiro e que o contexto do Spring começou a subir
+        run: |
+          docker run -d --name api \
+            -e DB_URL=jdbc:postgresql://127.0.0.1:1/none \
+            -e DB_USER=dummy -e DB_PASSWORD=dummy \
+            -e BRAPI_TOKEN=dummy -e GEMINI_API_KEY=dummy \
+            -e JWT_SECRET=ci_secret_ci_secret_ci_secret_ci_secret_ \
+            economize-api:ci > /dev/null
+          fail() { echo "::error::$1"; docker logs --tail 80 api; exit 1; }
+
+          for _ in $(seq 1 60); do
+            docker logs api 2>&1 | grep -q 'Starting EconomizeApiApplication' && break
+            sleep 1
+          done
+          docker logs api 2>&1 | grep -q 'Starting EconomizeApiApplication' \
+            || fail "a aplicação não começou a carregar"
+
+          uid=$(docker exec api stat -c %u /proc/1) || fail "o container parou cedo demais"
+          command=$(docker exec api cat /proc/1/comm)
+          echo "PID 1: $command, uid $uid"
+          [ "$uid" != 0 ] || fail "o processo roda como root"
+          [ "$command" = java ] || fail "o PID 1 é $command, e não o java"
+          docker exec api sh -c 'test -r app.jar && test ! -w app.jar && test ! -w . && test -w /tmp' \
+            || fail "permissões de /app ou de /tmp fora do esperado"
+
+          timeout 120 docker wait api || fail "a aplicação não parou na falta do banco"
+          docker logs api 2>&1 | grep -q 'Connection to 127.0.0.1:1 refused' \
+            || fail "a aplicação parou por outro motivo que não o banco"
+
   ci-ok:
     # Check único que resume a esteira: verde só quando nenhum job acima falhou
     # ou foi cancelado. Job novo neste arquivo entra também no `needs`
     name: ci-ok
     if: always()
-    needs: [build, migrations]
+    needs: [build, migrations, changes, container]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

@@ -93,6 +93,9 @@ docker run -p 8080:8080 --env-file .env economize-api
 
 Dentro do container, `localhost` é o próprio container: aponte `DB_URL` para um endereço que ele alcance.
 
+A aplicação roda com usuário próprio (uid 10001) e só grava em `/tmp`. O `docker stop` encerra o processo Java
+diretamente, e `JAVA_OPTS` troca as opções da JVM.
+
 ## Configuração
 
 O [`.env.example`](.env.example) explica cada chave. As principais:
