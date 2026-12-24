@@ -115,6 +115,9 @@ class AccountPrivacyIntegrationTest {
         assertThat(files.get("seguranca_2fa.csv")).contains("enabled").doesNotContain("secret_cipher");
         assertThat(files.get("chaves_integracao.csv")).contains("Atalho").doesNotContain("key_hash");
 
+        assertThat(files.get("extratos_importados.csv")).doesNotContain("file_hash");
+        assertThat(files.get("LEIA-ME.txt")).contains("Impressão digital (hash) dos arquivos de extrato");
+
         String all = String.join("\n", files.values());
         String passwordHash = userRepository.findById(me.getId()).orElseThrow().getPassword();
         assertThat(all)

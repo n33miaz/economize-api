@@ -15,6 +15,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
+import java.util.UUID;
 
 /**
  * Exclusão da própria conta: confere quem pede, apaga numa transação e, depois
@@ -80,9 +81,15 @@ public class AccountPrivacyService {
                     throw new IllegalArgumentException("Código do segundo fator inválido");
                 }
             }
+            MapSqlParameterSource owner = new MapSqlParameterSource("uid", user.getId());
+            // trava a conta antes de ler as conexões: o registro de um banco
+            // espera aqui pela FK e, depois do commit, revoga o próprio item.
+            // Tem de ser "for update": "for no key update" não segura a FK. E vem
+            // depois das travas da casa, na mesma ordem em que um convite novo
+            // trava casa e conta
+            jdbc.queryForList("select id from users where id = :uid for update", owner, UUID.class);
             List<String> itemIds = jdbc.queryForList(
-                    "select item_id from pluggy_items where user_id = :uid",
-                    new MapSqlParameterSource("uid", user.getId()), String.class);
+                    "select item_id from pluggy_items where user_id = :uid", owner, String.class);
             // descarta o cache de versão da sessão depois do commit: sem isso o
             // token seguiria valendo até 30 s depois da conta sumir
             sessionVersionService.revokeAll(user);
