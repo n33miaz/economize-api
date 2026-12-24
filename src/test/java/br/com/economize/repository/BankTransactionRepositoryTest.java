@@ -2,6 +2,9 @@ package br.com.economize.repository;
 
 import br.com.economize.model.BankTransaction;
 import br.com.economize.model.User;
+import br.com.economize.service.DuplicateTransactionService;
+import br.com.economize.service.InternalTransferService;
+import br.com.economize.service.family.FamilyTransferService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -540,5 +543,100 @@ class BankTransactionRepositoryTest {
 
         assertThat(totais).hasSize(1);
         assertThat(totais.get(0).getTotal()).isEqualByComparingTo("-50.00");
+    }
+
+    // ------------------------------------------- a escolha feita pela pessoa
+    // As escolhas entram pelos serviços, que é por onde a API as grava; as
+    // marcas em bloco são as mesmas que toda varredura e todo desfazer usam.
+
+    @Test
+    @DisplayName("Movimentação própria: marca em bloco e desfazer pulam a linha decidida à mão")
+    void escolhaDeMovimentacaoPropriaVenceOBloco() {
+        InternalTransferService service = new InternalTransferService(repository, userRepository);
+        BankTransaction naoEMinha = transacao(dono, "10.00", JULHO_10);
+        BankTransaction eMinha = transacao(dono, "20.00", JULHO_10);
+        BankTransaction intocada = transacao(dono, "30.00", JULHO_10);
+        List<UUID> ids = List.of(naoEMinha.getId(), eMinha.getId(), intocada.getId());
+        service.setInternal(dono.getEmail(), naoEMinha.getId(), false);
+        service.setInternal(dono.getEmail(), eMinha.getId(), true);
+        em.flush();
+
+        assertThat(repository.markAsInternalTransfer(dono.getId(), ids)).isEqualTo(1);
+        em.clear();
+        assertThat(relida(naoEMinha).isInternalTransfer()).isFalse();
+        assertThat(relida(intocada).isInternalTransfer()).isTrue();
+
+        assertThat(repository.clearInternalTransfer(dono.getId(), ids)).isEqualTo(1);
+        em.clear();
+        assertThat(relida(eMinha).isInternalTransfer()).isTrue();
+        assertThat(relida(intocada).isInternalTransfer()).isFalse();
+
+        // a pessoa pode mudar de ideia quando quiser
+        service.setInternal(dono.getEmail(), eMinha.getId(), false);
+        em.flush();
+        em.clear();
+        assertThat(relida(eMinha).isInternalTransfer()).isFalse();
+    }
+
+    @Test
+    @DisplayName("Fatura: a linha que a pessoa desmarcou não é candidata ao pareamento retroativo")
+    void escolhaTiraALinhaDoPareamentoDeFatura() {
+        InternalTransferService service = new InternalTransferService(repository, userRepository);
+        BankTransaction decidida = transacao(dono, "-500.00", JULHO_10);
+        BankTransaction intocada = transacao(dono, "-500.00", JULHO_10);
+        service.setInternal(dono.getEmail(), decidida.getId(), false);
+
+        assertThat(repository.findUnmarkedByAmountInWindow(dono.getId(), new BigDecimal("-500.00"),
+                JULHO_10.minusDays(1), JULHO_10.plusDays(1)))
+                .extracting(BankTransaction::getId).containsExactly(intocada.getId());
+    }
+
+    @Test
+    @DisplayName("Duplicata: marca em bloco e desfazer pulam a linha decidida à mão")
+    void escolhaDeDuplicataVenceOBloco() {
+        DuplicateTransactionService service = new DuplicateTransactionService(repository, userRepository);
+        BankTransaction restaurada = transacao(dono, "-10.00", JULHO_10);
+        BankTransaction descartada = transacao(dono, "-20.00", JULHO_10);
+        BankTransaction intocada = transacao(dono, "-30.00", JULHO_10);
+        List<UUID> ids = List.of(restaurada.getId(), descartada.getId(), intocada.getId());
+        service.setIgnored(dono.getEmail(), restaurada.getId(), false);
+        service.setIgnored(dono.getEmail(), descartada.getId(), true);
+        em.flush();
+
+        assertThat(repository.markAsIgnoredDuplicate(dono.getId(), ids)).isEqualTo(1);
+        em.clear();
+        assertThat(relida(restaurada).isIgnored()).isFalse();
+        assertThat(relida(descartada).getIgnoredReason()).isEqualTo(BankTransaction.IgnoredReason.USER);
+
+        assertThat(repository.clearIgnored(dono.getId(), ids)).isEqualTo(1);
+        em.clear();
+        assertThat(relida(descartada).isIgnored()).isTrue();
+        assertThat(relida(intocada).isIgnored()).isFalse();
+    }
+
+    @Test
+    @DisplayName("Casa: marca em bloco e desfazer pulam a linha decidida à mão")
+    void escolhaDaCasaVenceOBloco() {
+        FamilyTransferService service = new FamilyTransferService(null, repository, userRepository);
+        BankTransaction naoEDaCasa = transacao(dono, "-10.00", JULHO_10);
+        BankTransaction eDaCasa = transacao(dono, "-20.00", JULHO_10);
+        BankTransaction intocada = transacao(dono, "-30.00", JULHO_10);
+        List<UUID> ids = List.of(naoEDaCasa.getId(), eDaCasa.getId(), intocada.getId());
+        service.setFamilyTransfer(dono.getEmail(), naoEDaCasa.getId(), false);
+        service.setFamilyTransfer(dono.getEmail(), eDaCasa.getId(), true);
+        em.flush();
+
+        assertThat(repository.markAsFamilyTransfer(dono.getId(), ids)).isEqualTo(1);
+        em.clear();
+        assertThat(relida(naoEDaCasa).isFamilyTransfer()).isFalse();
+
+        assertThat(repository.clearFamilyTransfer(dono.getId(), ids)).isEqualTo(1);
+        em.clear();
+        assertThat(relida(eDaCasa).isFamilyTransfer()).isTrue();
+        assertThat(relida(intocada).isFamilyTransfer()).isFalse();
+    }
+
+    private BankTransaction relida(BankTransaction tx) {
+        return repository.findById(tx.getId()).orElseThrow();
     }
 }

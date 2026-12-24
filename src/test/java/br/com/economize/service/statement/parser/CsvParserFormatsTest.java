@@ -184,16 +184,42 @@ class CsvParserFormatsTest {
     }
 
     @Test
-    @DisplayName("Valor ilegível descarta a linha")
-    void valorIlegivelDescartaALinha() {
+    @DisplayName("Valor preenchido e ilegível recusa o arquivo e diz a linha")
+    void valorIlegivelRecusaOArquivo() {
+        assertThatThrownBy(() -> ler("""
+                Extrato
+
+                Data;Descrição;Valor
+                01/05/2026;BOA;10,00
+                02/05/2026;RUIM;abc
+                """))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Linha 5")
+                .hasMessageContaining("abc");
+    }
+
+    @Test
+    @DisplayName("Notação científica e número sem fim não são valor de extrato")
+    void numeroAbsurdoRecusaOArquivo() {
+        for (String valor : List.of("1e999999999", "9".repeat(5000))) {
+            assertThatThrownBy(() -> ler("Data;Valor\n01/05/2026;" + valor + "\n"))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("Linha 2");
+        }
+    }
+
+    @Test
+    @DisplayName("Milhar com ponto e sem centavos não vira centavo")
+    void milharSemCentavos() {
         List<ParsedTransaction> lidas = ler("""
                 Data;Descrição;Valor
-                01/05/2026;RUIM;abc
-                02/05/2026;BOA;10,00
+                01/05/2026;A;1.234
+                01/05/2026;B;-1.234.567
+                01/05/2026;C;0.500
                 """);
 
-        assertThat(lidas).singleElement()
-                .extracting(ParsedTransaction::getDescription).isEqualTo("BOA");
+        assertThat(lidas).extracting(tx -> tx.getAmount().stripTrailingZeros().toPlainString())
+                .containsExactly("1234", "-1234567", "0.5");
     }
 
     @Test
@@ -203,6 +229,7 @@ class CsvParserFormatsTest {
                 Data;Descrição;Valor
                 ;SEM DATA;10,00
                 02/05/2026;SEM VALOR;
+                02/05/2026;SO ESPACO NAO-QUEBRAVEL;\u00A0
                 03/05/2026;BOA;10,00
                 """);
 

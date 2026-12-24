@@ -372,7 +372,7 @@ class TransactionControllerTest {
                 .transactionId("tx-1")
                 .type("DEBIT")
                 .amount(new BigDecimal("-650.00"))
-                .description("Pix enviado - Alice dos Santos Araujo")
+                .description("Pix enviado - Alice dos Anjos Peixoto")
                 .date(OffsetDateTime.parse("2026-08-07T12:00:00Z"))
                 .familyTransfer(true)
                 .build();

@@ -60,6 +60,8 @@ class BankStatementAccountOriginTest {
 
     private static final String EMAIL = "teste@economize.app";
 
+    private static final LocalDate DIA = LocalDate.of(2026, 8, 11);
+
     @Mock
     private BankTransactionRepository bankTransactionRepository;
 
@@ -356,6 +358,77 @@ class BankStatementAccountOriginTest {
         verify(bankTransactionRepository, never()).assignAccount(any(), any(), anyCollection());
     }
 
+    @Test
+    @DisplayName("mesmo dia e valor em contas diferentes são duas compras, não uma")
+    void sameDayAndAmountInAnotherAccountIsAnotherPurchase() {
+        UUID bancoB = UUID.randomUUID();
+        stored(existing("OFX-1", "PADARIA REAL", "-50.00", DIA, UUID.randomUUID()));
+
+        BankStatementService.ImportResult result = service.importFromConnector(user, "extrato.csv", StatementFormat.CSV,
+                List.of(incoming("CSV-1", "FARMACIA CENTRAL", bancoB)));
+
+        assertThat(result.reconciled()).isZero();
+        assertThat(saved()).singleElement().extracting(BankTransaction::getAccountId).isEqualTo(bancoB);
+    }
+
+    @Test
+    @DisplayName("a mesma conta em OFX e CSV continua sendo um lançamento só")
+    void sameAccountInTwoFormatsIsStillOneRow() {
+        UUID conta = UUID.randomUUID();
+        stored(existing("OFX-1", "CP 123 FULANO", "-50.00", DIA, conta));
+
+        BankStatementService.ImportResult result = service.importFromConnector(user, "extrato.csv", StatementFormat.CSV,
+                List.of(incoming("CSV-1", "FULANO", conta)));
+
+        assertThat(result.reconciled()).isEqualTo(1);
+        assertThat(saved()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("sem conta em um dos lados, o casamento por dia e valor continua valendo")
+    void rowWithoutAccountStillReconciles() {
+        stored(existing("OFX-1", "PADARIA REAL", "-50.00", DIA, UUID.randomUUID()),
+                existing("OFX-2", "PADARIA REAL", "-50.00", DIA, null));
+
+        BankStatementService.ImportResult result = service.importFromConnector(user, "extrato.csv", StatementFormat.CSV,
+                List.of(incoming("CSV-1", "FULANO", null), incoming("CSV-2", "BELTRANO", null)));
+
+        assertThat(result.reconciled()).isEqualTo(2);
+        assertThat(saved()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("a linha da própria conta é usada antes da linha sem conta")
+    void ownAccountRowIsUsedBeforeTheRowWithoutAccount() {
+        UUID bancoA = UUID.randomUUID();
+        stored(existing("OFX-1", "PADARIA REAL", "-50.00", DIA, null),
+                existing("OFX-2", "PADARIA REAL", "-50.00", DIA, bancoA));
+
+        BankStatementService.ImportResult result = service.importFromConnector(user, "Meu Pluggy", StatementFormat.PLUGGY,
+                List.of(incoming("PLUGGY-1", "FULANO", bancoA),
+                        incoming("PLUGGY-2", "BELTRANO", UUID.randomUUID())));
+
+        // gastar a linha sem conta com o banco A deixaria o banco B sem par
+        assertThat(result.reconciled()).isEqualTo(2);
+        assertThat(saved()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("o casamento exato consome a linha da própria conta, não a da outra")
+    void exactMatchUsesTheRowOfItsOwnAccount() {
+        UUID bancoA = UUID.randomUUID();
+        UUID bancoB = UUID.randomUUID();
+        stored(existing("OFX-1", "PADARIA REAL", "-50.00", DIA, bancoA),
+                existing("OFX-2", "PADARIA REAL", "-50.00", DIA, bancoB));
+
+        BankStatementService.ImportResult result = service.importFromConnector(user, "Meu Pluggy", StatementFormat.PLUGGY,
+                List.of(incoming("PLUGGY-1", "PADARIA REAL", bancoB),
+                        incoming("PLUGGY-2", "FULANO", bancoA)));
+
+        assertThat(result.reconciled()).isEqualTo(2);
+        assertThat(saved()).isEmpty();
+    }
+
     @SuppressWarnings("unchecked")
     private List<BankTransaction> saved() {
         ArgumentCaptor<List<BankTransaction>> captor = ArgumentCaptor.forClass(List.class);
@@ -368,6 +441,26 @@ class BankStatementAccountOriginTest {
                 .findAllByUserIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(
                         eq(user.getId()), any(OffsetDateTime.class), any(OffsetDateTime.class)))
                 .thenReturn(List.of());
+    }
+
+    private void stored(BankTransaction... rows) {
+        when(bankTransactionRepository
+                .findAllByUserIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(
+                        eq(user.getId()), any(OffsetDateTime.class), any(OffsetDateTime.class)))
+                .thenReturn(List.of(rows));
+    }
+
+    private static ParsedTransaction incoming(String externalId, String description, UUID accountId) {
+        return ParsedTransaction.builder()
+                .externalId(externalId).type("DEBIT").amount(new BigDecimal("-50.00"))
+                .description(description).date(day(2026, 8, 11)).accountId(accountId).build();
+    }
+
+    private BankTransaction existing(String transactionId, String description, String amount, LocalDate day,
+                                     UUID accountId) {
+        BankTransaction tx = existing(transactionId, description, amount, day);
+        tx.setAccountId(accountId);
+        return tx;
     }
 
     private BankTransaction existing(String transactionId, String description, String amount, LocalDate day) {

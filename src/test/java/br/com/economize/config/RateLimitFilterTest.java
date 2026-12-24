@@ -4,6 +4,8 @@ import io.github.bucket4j.TimeMeter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -17,6 +19,7 @@ import org.springframework.web.server.WebFilterChain;
 import reactor.core.publisher.Mono;
 
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
@@ -181,6 +184,56 @@ class RateLimitFilterTest {
         filter.filter(readFamily, chain).block();
         assertEquals(String.valueOf(STANDARD_CAPACITY - 1),
                 readFamily.getResponse().getHeaders().getFirst("X-RateLimit-Remaining"));
+    }
+
+    @ParameterizedTest(name = "{0} {1}")
+    @CsvSource({
+            "DELETE, /api/v1/users/me",
+            "POST, /api/v1/users/me/change-password",
+            "POST, /api/v1/mfa/disable",
+            // o roteador decodifica o caminho antes de casar a rota; o limite também precisa
+            "DELETE, /api/v1/users/%6de",
+            "POST, /api/v1/auth/%6cogin"
+    })
+    @DisplayName("Rota que confere senha ou código fica no balde caro: 10 tentativas e para")
+    void routesThatCheckTheSecretShouldBeExpensive(String method, String path) {
+        for (int i = 0; i < 10; i++) {
+            assertNotEquals(HttpStatus.TOO_MANY_REQUESTS, attempt(method, path).getResponse().getStatusCode());
+        }
+
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, attempt(method, path).getResponse().getStatusCode());
+        assertEquals(10, chainCalls.get());
+
+        // as outras rotas do perfil seguem no balde padrão, cheio
+        assertEquals(String.valueOf(STANDARD_CAPACITY - 1), attempt("GET", "/api/v1/users/me")
+                .getResponse().getHeaders().getFirst("X-RateLimit-Remaining"));
+    }
+
+    @Test
+    @DisplayName("Caminho codificado do login não troca a chave de IP pela do token")
+    void encodedLoginPathShouldStillBeKeyedByIp() {
+        for (int i = 0; i < 10; i++) {
+            filter.filter(encodedLogin("token-" + i), chain).block();
+        }
+
+        ServerWebExchange eleventh = encodedLogin("token-novo");
+        filter.filter(eleventh, chain).block();
+
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, eleventh.getResponse().getStatusCode());
+    }
+
+    private static ServerWebExchange encodedLogin(String token) {
+        return MockServerWebExchange.from(MockServerHttpRequest
+                .method(HttpMethod.POST, URI.create("/api/v1/%61uth/login"))
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token));
+    }
+
+    /** URI pronta, e não modelo: o modelo codificaria o % outra vez. */
+    private ServerWebExchange attempt(String method, String path) {
+        ServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.method(HttpMethod.valueOf(method), URI.create(path)));
+        filter.filter(exchange, chain).block();
+        return exchange;
     }
 
     // ------------------------------------------------ memória dos baldes

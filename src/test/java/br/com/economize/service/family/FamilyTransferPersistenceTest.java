@@ -79,9 +79,9 @@ class FamilyTransferPersistenceTest {
     @BeforeEach
     void setUp() {
         marido = userRepository.save(User.builder()
-                .name("Neemias Cormino Manso").email("dono@economize.test").password("x").build());
+                .name("Norberto Valim Prates").email("dono@economize.test").password("x").build());
         esposa = userRepository.save(User.builder()
-                .name("Alice dos Santos Araujo").email("esposa@economize.test").password("x").build());
+                .name("Alice dos Anjos Peixoto").email("esposa@economize.test").password("x").build());
         casa = groupRepository.save(FamilyGroup.builder()
                 .name("Casa Salada").owner(marido).build());
         memberRepository.save(FamilyMember.builder()
@@ -107,8 +107,8 @@ class FamilyTransferPersistenceTest {
     @Test
     @DisplayName("o Pix para a esposa é marcado, com as entidades vindas do banco")
     void shouldMarkWithLazyEntitiesLoadedFromTheDatabase() {
-        BankTransaction paraEla = save("-387.11", "Pix enviado: Cp — Alice dos Santos Araujo");
-        BankTransaction mercado = save("-92.40", "Compra no debito: SUPERMERCADO ARAUJO");
+        BankTransaction paraEla = save("-387.11", "Pix enviado: Cp — Alice dos Anjos Peixoto");
+        BankTransaction mercado = save("-92.40", "Compra no debito: SUPERMERCADO PEIXOTO");
         FamilyTransferService.Outcome resultado = service.reconcile(marido.getEmail());
 
         assertThat(resultado.against()).isEqualTo(1);
@@ -122,8 +122,8 @@ class FamilyTransferPersistenceTest {
     @Test
     @DisplayName("sair da casa solta as marcas SÓ nas linhas de quem saiu")
     void clearAllShouldTouchOnlyTheLeaversRows() {
-        BankTransaction paraEla = save("-387.11", "Pix enviado: Cp — Alice dos Santos Araujo");
-        BankTransaction dela = save(esposa, "-50.00", "Pix enviado: Neemias Cormino Manso");
+        BankTransaction paraEla = save("-387.11", "Pix enviado: Cp — Alice dos Anjos Peixoto");
+        BankTransaction dela = save(esposa, "-50.00", "Pix enviado: Norberto Valim Prates");
         bankTransactionRepository.markAsFamilyTransfer(marido.getId(), java.util.List.of(paraEla.getId()));
         bankTransactionRepository.markAsFamilyTransfer(esposa.getId(), java.util.List.of(dela.getId()));
 
@@ -140,7 +140,7 @@ class FamilyTransferPersistenceTest {
     @Test
     @DisplayName("a varredura em transação nova enxerga o vínculo já gravado e marca o Pix")
     void reconcileInNewTransactionShouldMark() {
-        BankTransaction paraEla = save("-387.11", "Pix enviado: Cp — Alice dos Santos Araujo");
+        BankTransaction paraEla = save("-387.11", "Pix enviado: Cp — Alice dos Anjos Peixoto");
 
         FamilyTransferService.Outcome resultado = service.reconcileInNewTransaction(marido.getEmail());
 
@@ -156,8 +156,8 @@ class FamilyTransferPersistenceTest {
         // no afterCommit, numa transação nova. O teste de unidade só cobre o
         // ramo sem transação; este cobre o que roda de verdade
         User cunhada = userRepository.save(User.builder()
-                .name("Carla Cormino Manso").email("cunhada@economize.test").password("x").build());
-        BankTransaction paraOIrmao = save(cunhada, "-120.00", "Pix enviado: Neemias Cormino Manso");
+                .name("Carla Valim Prates").email("cunhada@economize.test").password("x").build());
+        BankTransaction paraOIrmao = save(cunhada, "-120.00", "Pix enviado: Norberto Valim Prates");
         String code = "ABCD2345";
         inviteRepository.save(FamilyInvite.builder()
                 .group(casa).createdBy(marido)
@@ -175,6 +175,34 @@ class FamilyTransferPersistenceTest {
 
         assertThat(bankTransactionRepository.findById(paraOIrmao.getId()).orElseThrow()
                 .isFamilyTransfer()).isFalse();
+    }
+
+    @Test
+    @DisplayName("a escolha da pessoa fica gravada e atravessa varreduras e a saída da casa")
+    void manualChoiceShouldSurviveSweepsInTheDatabase() {
+        BankTransaction naoEDaCasa = save("-387.11", "Pix enviado: Cp — Alice dos Anjos Peixoto");
+        BankTransaction intocada = save("-50.00", "Pix enviado: Cp — Alice dos Anjos Peixoto");
+        service.reconcile(marido.getEmail());
+        service.setFamilyTransfer(marido.getEmail(), naoEDaCasa.getId(), false);
+
+        // sair da casa solta só o que está marcado: o "não é da casa" permanece
+        bankTransactionRepository.clearAllFamilyTransfers(marido.getId());
+        FamilyTransferService.Outcome resultado = service.reconcile(marido.getEmail());
+
+        assertThat(resultado.markedIds()).containsExactly(intocada.getId());
+        assertThat(bankTransactionRepository.findById(naoEDaCasa.getId()).orElseThrow()
+                .isFamilyTransfer()).isFalse();
+    }
+
+    @Test
+    @DisplayName("sair da casa encerra o \"é da casa\" dito à mão, e uma casa nova volta a varrer")
+    void leavingShouldReleaseTheManualMarkToo() {
+        BankTransaction paraEla = save("-387.11", "Pix enviado: Cp — Alice dos Anjos Peixoto");
+        service.setFamilyTransfer(marido.getEmail(), paraEla.getId(), true);
+
+        assertThat(bankTransactionRepository.clearAllFamilyTransfers(marido.getId())).isEqualTo(1);
+
+        assertThat(service.reconcile(marido.getEmail()).markedIds()).containsExactly(paraEla.getId());
     }
 
     private BankTransaction save(String valor, String descricao) {

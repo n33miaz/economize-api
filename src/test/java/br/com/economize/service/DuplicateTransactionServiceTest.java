@@ -32,7 +32,7 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class DuplicateTransactionServiceTest {
 
-    private static final String EMAIL = "neemias@economize.dev";
+    private static final String EMAIL = "norberto@example.com";
     private static final OffsetDateTime DIA_3 =
             OffsetDateTime.of(2026, 6, 3, 12, 0, 0, 0, ZoneOffset.UTC);
 
@@ -49,7 +49,7 @@ class DuplicateTransactionServiceTest {
 
     @BeforeEach
     void setUp() {
-        user = User.builder().id(UUID.randomUUID()).name("Neemias Cormino Manso")
+        user = User.builder().id(UUID.randomUUID()).name("Norberto Valim Prates")
                 .email(EMAIL).password("x").build();
     }
 
@@ -241,7 +241,7 @@ class DuplicateTransactionServiceTest {
         BankTransaction conexao = tx("-416.78", OffsetDateTime.parse("2026-06-03T00:00:00Z"),
                 UUID.randomUUID(), "Pagamento de fatura");
         BankTransaction outraPerna = tx("-416.78", OffsetDateTime.parse("2026-06-04T00:00:00Z"),
-                null, "Pix enviado  - Neemias Cormino Manso");
+                null, "Pix enviado  - Norberto Valim Prates");
         when(bankTransactionRepository.findAllByUserIdOrderByDateDesc(user.getId()))
                 .thenReturn(List.of(outraPerna, conexao));
 
@@ -260,5 +260,37 @@ class DuplicateTransactionServiceTest {
                 .thenReturn(List.of(arquivo, conexao));
 
         assertThat(service.sweep(EMAIL, true).pairs()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Restaurada pela pessoa, a linha não volta a ser descartada pela varredura")
+    void sweepKeepsRowRestoredByTheUser() {
+        BankTransaction conexao = tx("-50.00", DIA_3, UUID.randomUUID(), "Pix enviado: Loja Exemplo");
+        BankTransaction arquivo = tx("-50.00", DIA_3, null, "Pix enviado - Loja Exemplo");
+        arquivo.setIgnored(true);
+        arquivo.setIgnoredReason(BankTransaction.IgnoredReason.DUPLICATE);
+        extrato(List.of(conexao, arquivo));
+        when(bankTransactionRepository.findByIdAndUserId(arquivo.getId(), user.getId()))
+                .thenReturn(Optional.of(arquivo));
+
+        service.setIgnored(EMAIL, arquivo.getId(), false);
+
+        assertThat(service.sweep(EMAIL, false).pairs()).isZero();
+        verify(bankTransactionRepository, never()).markAsIgnoredDuplicate(any(), anyCollection());
+    }
+
+    @Test
+    @DisplayName("A linha da conexão restaurada à mão ainda serve de par para o arquivo")
+    void restoredConnectorRowStillAnchorsAPair() {
+        BankTransaction conexao = tx("-50.00", DIA_3, UUID.randomUUID(), "Pix enviado: Loja Exemplo");
+        BankTransaction arquivo = tx("-50.00", DIA_3, null, "Pix enviado - Loja Exemplo");
+        extrato(List.of(conexao, arquivo));
+        when(bankTransactionRepository.findByIdAndUserId(conexao.getId(), user.getId()))
+                .thenReturn(Optional.of(conexao));
+
+        service.setIgnored(EMAIL, conexao.getId(), true);
+        service.setIgnored(EMAIL, conexao.getId(), false);
+
+        assertThat(service.sweep(EMAIL, false).discardedIds()).containsExactly(arquivo.getId());
     }
 }

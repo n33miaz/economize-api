@@ -78,7 +78,7 @@ class RuleBasedCategorizationServiceTest {
         // motor aprendia que pagar fatura é receita.
         assertThat(keyOf("Pagamento recebido")).isEqualTo("TRANSFER_BILLS");
         assertThat(keyOf("PAGAMENTO ON LINE")).isEqualTo("TRANSFER_BILLS");
-        assertThat(keyOf("Pagamento efetuado - Pagamento Fatura - NEEMIAS")).isEqualTo("TRANSFER_BILLS");
+        assertThat(keyOf("Pagamento efetuado - Pagamento Fatura - NORBERTO")).isEqualTo("TRANSFER_BILLS");
     }
 
     @Test
@@ -173,7 +173,7 @@ class RuleBasedCategorizationServiceTest {
     void methodBeatsTheGenericWordItLivesInside() {
         // achado no extrato real do Nubank: "transferencia" (13 letras) vencia
         // "pix" (3) e mandava todo Pix do Nubank para TED e DOC
-        assertThat(keyOf("Transferência enviada pelo Pix - NEEMIAS C M - BANCO INTER"))
+        assertThat(keyOf("Transferência enviada pelo Pix - NORBERTO V P - BANCO INTER"))
                 .isEqualTo("TRANSFER_PIX");
         assertThat(keyOf("Transferência recebida pelo Pix - MARIA S"))
                 .isEqualTo("TRANSFER_PIX");
@@ -203,7 +203,7 @@ class RuleBasedCategorizationServiceTest {
     void shortBrandsOnlyMatchAsWholeWords() {
         // achados com extrato real: "amil" mora dentro de "CAMILA" e mandava um
         // Pix recebido de uma pessoa para Plano de saúde
-        assertThat(keyOf("Pix recebido: \"Cp :31872495-CAMILA MARIANA SERAFIM PAZINI\""))
+        assertThat(keyOf("Pix recebido: \"Cp :31872495-CAMILA HELOISA TAVARES MIRANDA\""))
                 .isEqualTo("TRANSFER_PIX");
         assertThat(keyOf("PAGAMENTO GOOGLE PAYMENT LIMITED")).isNotEqualTo("TRANSFER_TED");
         assertThat(keyOf("COMPRA BIOFARMA MANIPULACAO")).isNotEqualTo("FEES_IOF");
@@ -307,6 +307,6 @@ class RuleBasedCategorizationServiceTest {
         assertThat(keyOf("Pagamento com QR Pix SUPERMERCADOS SEROPEDICA LTDA"))
                 .isEqualTo("FOOD_GROCERIES");
         // e um Pix para uma PESSOA continua sendo Pix: não há estabelecimento
-        assertThat(keyOf("Pix enviado Marianna de Oliveira Avelar")).isEqualTo("TRANSFER_PIX");
+        assertThat(keyOf("Pix enviado Rosanna de Medeiros Valadao")).isEqualTo("TRANSFER_PIX");
     }
 }

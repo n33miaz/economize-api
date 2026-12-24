@@ -176,3 +176,24 @@ jobs:
       - name: Encerrar
         if: always()
         run: kill "$(cat app.pid)" 2>/dev/null || true
+
+  ci-ok:
+    # Check único que resume a esteira: verde só quando nenhum job acima falhou
+    # ou foi cancelado. Job novo neste arquivo entra também no `needs`
+    name: ci-ok
+    if: always()
+    needs: [build, migrations]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Resumir
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Resultados: $RESULTS"
+          case " $RESULTS " in
+            *" failure "*|*" cancelled "*)
+              echo "::error::algum job falhou ou foi cancelado."
+              exit 1
+              ;;
+          esac

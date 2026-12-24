@@ -93,7 +93,7 @@ class SubscriptionHunterServiceTest {
         // Mesada de R$ 30 para a Alice: recorrente, e não é assinatura —
         // a série é de transferência e não tem valor FIXO de cobrança
         assertThat(SubscriptionHunterService.ehAssinatura(
-                comValor(assinatura("Pix Alice dos Santos", "30.00", 3, AGORA),
+                comValor(assinatura("Pix Alice dos Anjos", "30.00", 3, AGORA),
                         RecurringSeries.AmountType.VARIABLE))).isFalse();
         // Passagem de R$ 4 e mercadinho de R$ 6 — coincidência de preço baixo
         assertThat(SubscriptionHunterService.ehAssinatura(

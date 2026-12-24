@@ -219,6 +219,26 @@ public class BankTransaction {
         USER
     }
 
+    /**
+     * Quando a pessoa disse se esta linha é ou não movimentação própria (V47).
+     * A resposta é o próprio {@link #internalTransfer}; aqui fica só o fato de
+     * que foi ela quem respondeu.
+     *
+     * <p>Sem este registro, a linha desmarcada à mão ficava igual a uma nunca
+     * examinada, e a varredura seguinte a marcava de novo. NULO é "a pessoa
+     * nunca opinou": só essas linhas uma varredura, ou o desfazer dela, altera.
+     */
+    @Column(name = "internal_decided_at")
+    private OffsetDateTime internalDecidedAt;
+
+    /** O mesmo registro para {@link #ignored}: descartar ou trazer de volta (V47). */
+    @Column(name = "ignored_decided_at")
+    private OffsetDateTime ignoredDecidedAt;
+
+    /** O mesmo registro para {@link #familyTransfer} (V47). */
+    @Column(name = "family_decided_at")
+    private OffsetDateTime familyDecidedAt;
+
     @Column(nullable = false)
     private OffsetDateTime date;
 
