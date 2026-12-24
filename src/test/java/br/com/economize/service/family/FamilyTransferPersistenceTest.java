@@ -177,6 +177,34 @@ class FamilyTransferPersistenceTest {
                 .isFamilyTransfer()).isFalse();
     }
 
+    @Test
+    @DisplayName("a escolha da pessoa fica gravada e atravessa varreduras e a saída da casa")
+    void manualChoiceShouldSurviveSweepsInTheDatabase() {
+        BankTransaction naoEDaCasa = save("-387.11", "Pix enviado: Cp — Alice dos Santos Araujo");
+        BankTransaction intocada = save("-50.00", "Pix enviado: Cp — Alice dos Santos Araujo");
+        service.reconcile(marido.getEmail());
+        service.setFamilyTransfer(marido.getEmail(), naoEDaCasa.getId(), false);
+
+        // sair da casa solta só o que está marcado: o "não é da casa" permanece
+        bankTransactionRepository.clearAllFamilyTransfers(marido.getId());
+        FamilyTransferService.Outcome resultado = service.reconcile(marido.getEmail());
+
+        assertThat(resultado.markedIds()).containsExactly(intocada.getId());
+        assertThat(bankTransactionRepository.findById(naoEDaCasa.getId()).orElseThrow()
+                .isFamilyTransfer()).isFalse();
+    }
+
+    @Test
+    @DisplayName("sair da casa encerra o \"é da casa\" dito à mão, e uma casa nova volta a varrer")
+    void leavingShouldReleaseTheManualMarkToo() {
+        BankTransaction paraEla = save("-387.11", "Pix enviado: Cp — Alice dos Santos Araujo");
+        service.setFamilyTransfer(marido.getEmail(), paraEla.getId(), true);
+
+        assertThat(bankTransactionRepository.clearAllFamilyTransfers(marido.getId())).isEqualTo(1);
+
+        assertThat(service.reconcile(marido.getEmail()).markedIds()).containsExactly(paraEla.getId());
+    }
+
     private BankTransaction save(String valor, String descricao) {
         return save(marido, valor, descricao);
     }

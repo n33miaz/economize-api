@@ -261,4 +261,36 @@ class DuplicateTransactionServiceTest {
 
         assertThat(service.sweep(EMAIL, true).pairs()).isEqualTo(1);
     }
+
+    @Test
+    @DisplayName("Restaurada pela pessoa, a linha não volta a ser descartada pela varredura")
+    void sweepKeepsRowRestoredByTheUser() {
+        BankTransaction conexao = tx("-50.00", DIA_3, UUID.randomUUID(), "Pix enviado: Loja Exemplo");
+        BankTransaction arquivo = tx("-50.00", DIA_3, null, "Pix enviado - Loja Exemplo");
+        arquivo.setIgnored(true);
+        arquivo.setIgnoredReason(BankTransaction.IgnoredReason.DUPLICATE);
+        extrato(List.of(conexao, arquivo));
+        when(bankTransactionRepository.findByIdAndUserId(arquivo.getId(), user.getId()))
+                .thenReturn(Optional.of(arquivo));
+
+        service.setIgnored(EMAIL, arquivo.getId(), false);
+
+        assertThat(service.sweep(EMAIL, false).pairs()).isZero();
+        verify(bankTransactionRepository, never()).markAsIgnoredDuplicate(any(), anyCollection());
+    }
+
+    @Test
+    @DisplayName("A linha da conexão restaurada à mão ainda serve de par para o arquivo")
+    void restoredConnectorRowStillAnchorsAPair() {
+        BankTransaction conexao = tx("-50.00", DIA_3, UUID.randomUUID(), "Pix enviado: Loja Exemplo");
+        BankTransaction arquivo = tx("-50.00", DIA_3, null, "Pix enviado - Loja Exemplo");
+        extrato(List.of(conexao, arquivo));
+        when(bankTransactionRepository.findByIdAndUserId(conexao.getId(), user.getId()))
+                .thenReturn(Optional.of(conexao));
+
+        service.setIgnored(EMAIL, conexao.getId(), true);
+        service.setIgnored(EMAIL, conexao.getId(), false);
+
+        assertThat(service.sweep(EMAIL, false).discardedIds()).containsExactly(arquivo.getId());
+    }
 }

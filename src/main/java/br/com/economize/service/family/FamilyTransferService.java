@@ -15,6 +15,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -61,6 +62,7 @@ public class FamilyTransferService {
                 .findByIdAndUserId(transactionId, user.getId())
                 .orElseThrow(() -> new ResourceNotFoundException("Transação não encontrada"));
         tx.setFamilyTransfer(familyTransfer);
+        tx.setFamilyDecidedAt(OffsetDateTime.now());
         return bankTransactionRepository.save(tx);
     }
 
@@ -70,7 +72,7 @@ public class FamilyTransferService {
      *
      * <p>Cada um roda pela SUA conta: a API nunca escreve na conta de outro
      * usuário, nem quando ele é da mesma família. Rodar duas vezes é seguro —
-     * nada é desmarcado, e linha já marcada é pulada.
+     * nada é desmarcado, e linha já marcada ou já decidida pela pessoa é pulada.
      *
      * <p>Transacional porque o vínculo do membro traz o grupo e o usuário como
      * proxies LAZY, e o nome do outro membro — o sinal inteiro da varredura —
@@ -136,6 +138,7 @@ public class FamilyTransferService {
                                 user.getId(), janela.from(0), janela.until(0));
         Set<UUID> marcar = new LinkedHashSet<>();
         for (BankTransaction tx : all) {
+            if (tx.getFamilyDecidedAt() != null) continue;
             if (tx.isFamilyTransfer() || tx.isInternalTransfer() || tx.isIgnored()) continue;
             String normalizado = CounterpartyMatcher.normalize(tx.getDescription());
             if (normalizado.isEmpty()) continue;

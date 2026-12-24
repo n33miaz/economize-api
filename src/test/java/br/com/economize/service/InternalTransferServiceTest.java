@@ -188,4 +188,24 @@ class InternalTransferServiceTest {
         assertThatThrownBy(() -> service.setInternal(EMAIL, alheia, true))
                 .isInstanceOf(ResourceNotFoundException.class);
     }
+
+    @Test
+    @DisplayName("Desmarcada pela pessoa, a linha continua desmarcada depois da varredura")
+    void sweepKeepsRowUnmarkedByTheUser() {
+        user.setName("Fulano Exemplo Teste");
+        BankTransaction decidida = tx("Pix recebido - Fulano Exemplo Teste", "CREDIT");
+        BankTransaction intocada = tx("Pix recebido - Fulano Exemplo Teste", "CREDIT");
+        decidida.setInternalTransfer(true);
+        when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user));
+        when(bankTransactionRepository.findByIdAndUserId(decidida.getId(), user.getId()))
+                .thenReturn(Optional.of(decidida));
+        when(bankTransactionRepository.findAllByUserIdOrderByDateDesc(user.getId()))
+                .thenReturn(List.of(decidida, intocada));
+
+        service.setInternal(EMAIL, decidida.getId(), false);
+        InternalTransferService.Outcome outcome = service.reconcileByOwnName(EMAIL);
+
+        assertThat(outcome.markedIds()).containsExactly(intocada.getId());
+        assertThat(marked()).containsExactly(intocada.getId());
+    }
 }

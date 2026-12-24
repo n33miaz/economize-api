@@ -182,6 +182,24 @@ class FamilyTransferServiceTest {
         assertThat(service.setFamilyTransfer(EMAIL, linha.getId(), false).isFamilyTransfer()).isFalse();
     }
 
+    @Test
+    @DisplayName("desmarcada pela pessoa, a linha continua desmarcada depois da varredura")
+    void sweepKeepsRowUnmarkedByTheUser() {
+        esposa.setName("Beltrana Exemplo Teste");
+        naCasa();
+        BankTransaction decidida = tx("-650.00", "Pix enviado - Beltrana Exemplo Teste");
+        BankTransaction intocada = tx("-80.00", "Pix enviado - Beltrana Exemplo Teste");
+        decidida.setFamilyTransfer(true);
+        when(bankTransactionRepository.findByIdAndUserId(decidida.getId(), eu.getId()))
+                .thenReturn(Optional.of(decidida));
+        when(bankTransactionRepository.findAllByUserIdOrderByDateDesc(eu.getId()))
+                .thenReturn(List.of(decidida, intocada));
+
+        service.setFamilyTransfer(EMAIL, decidida.getId(), false);
+
+        assertThat(service.reconcile(EMAIL).markedIds()).containsExactly(intocada.getId());
+    }
+
     // ------------------------------------------------------------- apoio
 
     private void naCasa() {
