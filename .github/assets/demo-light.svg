@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 560" role="img" aria-labelledby="t d">
+<title id="t">Um pedido à API e a resposta</title>
+<desc id="d">GET em /api/v1/analytics/monthly devolve entradas, gastos, sobra e categorias de um mês. Valores fictícios.</desc>
+<style>.s{font-family:'Segoe UI',system-ui,-apple-system,'Helvetica Neue',Arial,sans-serif}.m{font-family:ui-monospace,SFMono-Regular,'Cascadia Mono',Consolas,'Liberation Mono',Menlo,monospace}.b{transform-box:fill-box;transform-origin:50% 50%}.u{transform-box:fill-box;transform-origin:50% 100%}@keyframes a1{0%{opacity:1;transform:none}5%{opacity:1;transform:none}9%{opacity:0;transform:none}9.1%{opacity:0;transform:translateY(-34px)}13%{opacity:1;transform:translateY(-34px)}24%{opacity:1;transform:none}100%{opacity:1;transform:none}}.a1{animation:a1 14s ease-in-out infinite;}@keyframes a2{0%{opacity:1;transform:none}5%{opacity:1;transform:none}9%{opacity:0;transform:translateY(0px)}22%{opacity:0;transform:translateY(0px)}26%{opacity:1;transform:none}100%{opacity:1;transform:none}}.a2{animation:a2 14s ease-in-out infinite;}@keyframes a3{0%{opacity:1;transform:none}5%{opacity:1;transform:none}9%{opacity:0;transform:translateY(0px)}26%{opacity:0;transform:translateY(0px)}30%{opacity:1;transform:none}100%{opacity:1;transform:none}}.a3{animation:a3 14s ease-in-out infinite;}@keyframes a4{0%{opacity:1;transform:none}5%{opacity:1;transform:none}9%{opacity:0;transform:translateY(0px)}29%{opacity:0;transform:translateY(0px)}33%{opacity:1;transform:none}100%{opacity:1;transform:none}}.a4{animation:a4 14s ease-in-out infinite;}@keyframes a5{0%{opacity:1;transform:none}5%{opacity:1;transform:none}9%{opacity:0;transform:translateY(0px)}32%{opacity:0;transform:translateY(0px)}36%{opacity:1;transform:none}100%{opacity:1;transform:none}}.a5{animation:a5 14s ease-in-out infinite;}@keyframes a6{0%{opacity:1;transform:none}5%{opacity:1;transform:none}9%{opacity:0;transform:translateY(0px)}35%{opacity:0;transform:translateY(0px)}39%{opacity:1;transform:none}100%{opacity:1;transform:none}}.a6{animation:a6 14s ease-in-out infinite;}@keyframes a7{0%{opacity:1;transform:none}5%{opacity:1;transform:none}9%{opacity:0;transform:translateY(0px)}38%{opacity:0;transform:translateY(0px)}42%{opacity:1;transform:none}100%{opacity:1;transform:none}}.a7{animation:a7 14s ease-in-out infinite;}@keyframes a8{0%{opacity:1;transform:none}5%{opacity:1;transform:none}9%{opacity:0;transform:translateY(0px)}41%{opacity:0;transform:translateY(0px)}45%{opacity:1;transform:none}100%{opacity:1;transform:none}}.a8{animation:a8 14s ease-in-out infinite;}@keyframes a9{0%{opacity:1;transform:none}5%{opacity:1;transform:none}9%{opacity:0;transform:translateY(0px)}44%{opacity:0;transform:translateY(0px)}48%{opacity:1;transform:none}100%{opacity:1;transform:none}}.a9{animation:a9 14s ease-in-out infinite;}@keyframes a10{0%{opacity:1;transform:none}5%{opacity:1;transform:none}9%{opacity:0;transform:translateY(0px)}47%{opacity:0;transform:translateY(0px)}51%{opacity:1;transform:none}100%{opacity:1;transform:none}}.a10{animation:a10 14s ease-in-out infinite;}@keyframes a11{0%{transform:none}10%{transform:none}16%{transform:scaleX(.001)}52%{transform:scaleX(.001)}61%{transform:none}100%{transform:none}}.a11{animation:a11 14s ease-in-out infinite;transform-box:fill-box;transform-origin:0 50%}@keyframes a12{0%{transform:none}10%{transform:none}16%{transform:scaleX(.001)}57%{transform:scaleX(.001)}66%{transform:none}100%{transform:none}}.a12{animation:a12 14s ease-in-out infinite;transform-box:fill-box;transform-origin:0 50%}@keyframes a13{0%{transform:none}10%{transform:none}16%{transform:scaleX(.001)}62%{transform:scaleX(.001)}71%{transform:none}100%{transform:none}}.a13{animation:a13 14s ease-in-out infinite;transform-box:fill-box;transform-origin:0 50%}@media (prefers-reduced-motion:reduce){*{animation:none!important}}</style>
+<defs><radialGradient id="g" cx="1" cy="0" r="1"><stop offset="0" stop-color="#8A6410" stop-opacity=".22"/><stop offset="1" stop-color="#8A6410" stop-opacity="0"/></radialGradient></defs>
+<rect x="1" y="1" width="798" height="558" rx="24" fill="#ffffff"/>
+<rect x="1" y="1" width="798" height="558" rx="24" fill="url(#g)" stroke="#d0d7de" stroke-width="2"/>
+<rect x="32" y="32" width="736" height="72" rx="14" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
+<rect x="48" y="50" width="66" height="36" rx="8" fill="#8A6410"/>
+<text x="81" y="76" class="s" font-size="22" font-weight="700" text-anchor="middle" fill="#ffffff">GET</text>
+<text x="130" y="76" class="m" font-size="22" xml:space="preserve" fill="#1f2328">/api/v1/analytics/monthly?month=2026-11</text>
+<path d="M400 104v52" fill="none" stroke="#55606b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="2 9" stroke-opacity=".6"/>
+<circle cx="400" cy="148" r="9" fill="#8A6410" class="a1"/>
+<rect x="32" y="166" width="420" height="362" rx="14" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
+<g class="a2">
+<rect x="52" y="184" width="100" height="34" rx="8" fill="#1a7f37" fill-opacity="0.16"/>
+<text x="102" y="209" class="s" font-size="22" font-weight="700" text-anchor="middle" fill="#136029">200 OK</text>
+</g>
+<text x="52" y="258" class="m a3" font-size="22" xml:space="preserve" fill="#55606b">{<tspan fill="#8A6410"></tspan></text>
+<text x="52" y="292" class="m a4" font-size="22" xml:space="preserve" fill="#55606b">  "month": <tspan fill="#8A6410">"2026-11",</tspan></text>
+<text x="52" y="326" class="m a5" font-size="22" xml:space="preserve" fill="#55606b">  "totalIncome": <tspan fill="#8A6410">4650.00,</tspan></text>
+<text x="52" y="360" class="m a6" font-size="22" xml:space="preserve" fill="#55606b">  "totalExpense": <tspan fill="#8A6410">2140.30,</tspan></text>
+<text x="52" y="394" class="m a7" font-size="22" xml:space="preserve" fill="#55606b">  "net": <tspan fill="#8A6410">2509.70,</tspan></text>
+<text x="52" y="428" class="m a8" font-size="22" xml:space="preserve" fill="#55606b">  "categories": <tspan fill="#8A6410">[ … ],</tspan></text>
+<text x="52" y="462" class="m a9" font-size="22" xml:space="preserve" fill="#55606b">  "pendingReviewCount": <tspan fill="#8A6410">3</tspan></text>
+<text x="52" y="496" class="m a10" font-size="22" xml:space="preserve" fill="#55606b">}<tspan fill="#8A6410"></tspan></text>
+<rect x="476" y="166" width="292" height="362" rx="14" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
+<text x="496" y="209" class="s" font-size="24" font-weight="700" fill="#1f2328">Para onde foi</text>
+<text x="496" y="262" class="s" font-size="22" fill="#1f2328">Aluguel</text>
+<text x="748" y="262" class="s" font-size="22" text-anchor="end" fill="#55606b">1.200,00</text>
+<rect x="496" y="276" width="252" height="16" rx="8" fill="#eaeef2"/>
+<rect x="496" y="276" width="252" height="16" rx="8" fill="#8A6410" class="a11"/>
+<text x="496" y="350" class="s" font-size="22" fill="#1f2328">Fatura</text>
+<text x="748" y="350" class="s" font-size="22" text-anchor="end" fill="#55606b">850,40</text>
+<rect x="496" y="364" width="252" height="16" rx="8" fill="#eaeef2"/>
+<rect x="496" y="364" width="179" height="16" rx="8" fill="#8A6410" class="a12"/>
+<text x="496" y="438" class="s" font-size="22" fill="#1f2328">Mercado</text>
+<text x="748" y="438" class="s" font-size="22" text-anchor="end" fill="#55606b">89,90</text>
+<rect x="496" y="452" width="252" height="16" rx="8" fill="#eaeef2"/>
+<rect x="496" y="452" width="19" height="16" rx="8" fill="#8A6410" class="a13"/>
+</svg>

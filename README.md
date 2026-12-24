@@ -19,6 +19,17 @@ isso duas telas nunca discordam entre si.
 
 **Estado:** em uso e em desenvolvimento ativo. O que é juntado na `develop` vai para produção.
 
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/demo-dark.svg">
+  <img width="800" alt="Um pedido do resumo de novembro de 2026 e a resposta em JSON, ao lado de barras com aluguel, fatura e mercado" src=".github/assets/demo-light.svg">
+</picture>
+
+<sub>Resposta resumida, com valores fictícios.</sub>
+
+</div>
+
 ## O que ela faz
 
 | Área | O que faz |
