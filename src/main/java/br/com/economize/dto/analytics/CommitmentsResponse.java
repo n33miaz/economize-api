@@ -30,11 +30,15 @@ public record CommitmentsResponse(
      * @param origin  SOURCES (valor das fontes cadastradas), MEASURED (padrão
      *                medido no extrato para fontes cadastradas sem valor) ou NONE
      * @param sources quantas fontes entraram na soma
+     * @param ignoredSources quantas fontes confirmadas ficaram fora da soma por
+     *                não terem valor utilizável, nem cadastrado nem medido
+     *                (vale não conta); acima de zero, a renda é parcial
      */
     public record CommitmentIncome(
             BigDecimal amount,
             String origin,
-            int sources
+            int sources,
+            int ignoredSources
     ) {
     }
 

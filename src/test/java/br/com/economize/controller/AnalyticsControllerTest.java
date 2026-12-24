@@ -381,7 +381,7 @@ class AnalyticsControllerTest {
     void commitmentsPassesParameters() {
         when(commitmentPanelService.panel(EMAIL, 12, new java.math.BigDecimal("35")))
                 .thenReturn(new CommitmentsResponse(new java.math.BigDecimal("35"),
-                        new CommitmentsResponse.CommitmentIncome(new java.math.BigDecimal("2000.00"), "SOURCES", 1),
+                        new CommitmentsResponse.CommitmentIncome(new java.math.BigDecimal("2000.00"), "SOURCES", 1, 2),
                         java.util.List.of(new CommitmentsResponse.CommitmentMonth("2026-03", true,
                                 new java.math.BigDecimal("100.00"), new java.math.BigDecimal("700.00"),
                                 new java.math.BigDecimal("800.00"), new java.math.BigDecimal("40.0"), true)),
@@ -393,6 +393,7 @@ class AnalyticsControllerTest {
                 .expectStatus().isOk()
                 .expectBody()
                 .jsonPath("$.income.origin").isEqualTo("SOURCES")
+                .jsonPath("$.income.ignoredSources").isEqualTo(2)
                 .jsonPath("$.months[0].shareOfIncome").isEqualTo(40.0)
                 .jsonPath("$.aboveThreshold").isEqualTo(true);
     }

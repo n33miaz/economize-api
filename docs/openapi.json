@@ -1021,6 +1021,10 @@
           "amount": {
             "type": "number"
           },
+          "ignoredSources": {
+            "format": "int32",
+            "type": "integer"
+          },
           "origin": {
             "type": "string"
           },

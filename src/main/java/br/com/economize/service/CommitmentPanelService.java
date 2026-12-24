@@ -7,8 +7,9 @@ import br.com.economize.model.IncomeSource;
 import br.com.economize.model.User;
 import br.com.economize.repository.IncomeSourceRepository;
 import br.com.economize.repository.UserRepository;
+import br.com.economize.service.recurrence.MerchantKeyExtractor;
+import br.com.economize.service.recurrence.RecurringDebtResolver;
 import br.com.economize.service.recurrence.RecurringSeriesService;
-import br.com.economize.service.statement.category.DebtClassifier;
 import br.com.economize.service.wish.IncomePatternService;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -40,11 +41,10 @@ import java.util.UUID;
  * {@link InstallmentProjectionService} (que já respeita {@code countsInTotals}
  * e estornos de linha inteira).</li>
  * <li><b>Dívidas recorrentes</b> (financiamento, empréstimo, consórcio,
- * rotativo e parcelamento de fatura) vêm dos vencimentos do
- * {@link RecurringSeriesService}, filtrados pelo {@link DebtClassifier}.
- * Parcelamento de até {@link InstallmentProjectionService#MAX_PARCELAS} vezes
- * fica de fora daqui porque já entrou pela projeção — contá-lo nas duas
- * cobraria duas vezes.</li>
+ * rotativo, parcelamento de fatura e prestação) vêm dos vencimentos do
+ * {@link RecurringSeriesService}. Quem diz se a recorrência é dívida e quando
+ * ela acaba é o {@link RecurringDebtResolver}. A que a projeção já contou fica
+ * de fora — contá-la nas duas cobraria duas vezes.</li>
  * </ul>
  *
  * <p><b>A fatura cheia não entra.</b> Ela já contém as parcelas, e o resto dela
@@ -66,14 +66,17 @@ public class CommitmentPanelService {
     private static final Set<IncomeSource.Kind> VOUCHERS =
             Set.of(IncomeSource.Kind.MEAL_VOUCHER, IncomeSource.Kind.FOOD_VOUCHER);
 
-    private static final Set<DebtClassifier.DebtKind> RECURRING_DEBT = Set.of(
-            DebtClassifier.DebtKind.FINANCING, DebtClassifier.DebtKind.LOAN,
-            DebtClassifier.DebtKind.CONSORTIUM, DebtClassifier.DebtKind.REVOLVING);
-
     private static final BigDecimal CEM = BigDecimal.valueOf(100);
+
+    /**
+     * Folga de valor do agendamento à mão ainda sem lançamento, a mesma com que a
+     * varredura concilia série de valor fixo.
+     */
+    private static final BigDecimal SCHEDULED_BAND = new BigDecimal("0.15");
 
     private final InstallmentProjectionService installmentProjectionService;
     private final RecurringSeriesService recurringSeriesService;
+    private final RecurringDebtResolver recurringDebtResolver;
     private final IncomeSourceRepository incomeSourceRepository;
     private final IncomePatternService incomePatternService;
     private final UserRepository userRepository;
@@ -84,6 +87,7 @@ public class CommitmentPanelService {
 
     public CommitmentPanelService(InstallmentProjectionService installmentProjectionService,
                                   RecurringSeriesService recurringSeriesService,
+                                  RecurringDebtResolver recurringDebtResolver,
                                   IncomeSourceRepository incomeSourceRepository,
                                   IncomePatternService incomePatternService,
                                   UserRepository userRepository,
@@ -91,6 +95,7 @@ public class CommitmentPanelService {
                                   @Value("${economize.commitments.threshold-pct:40}") BigDecimal defaultThresholdPct) {
         this.installmentProjectionService = installmentProjectionService;
         this.recurringSeriesService = recurringSeriesService;
+        this.recurringDebtResolver = recurringDebtResolver;
         this.incomeSourceRepository = incomeSourceRepository;
         this.incomePatternService = incomePatternService;
         this.userRepository = userRepository;
@@ -129,13 +134,13 @@ public class CommitmentPanelService {
         YearMonth ultimo = atual.plusMonths(horizonte - 1L);
 
         Map<YearMonth, BigDecimal> parcelas = new HashMap<>();
-        // Empréstimo ou financiamento curto com "3/12" na descrição já entra pela
-        // projeção de parcelas; o mesmo boleto, visto como recorrência, não pode
-        // entrar de novo. Guarda-se o valor por mês para reconhecê-lo abaixo
-        Map<YearMonth, List<BigDecimal>> dividaProjetada = new HashMap<>();
+        // Os parcelamentos em aberto que a projeção conta: a mesma dívida, vista
+        // como recorrência, não pode entrar de novo
+        List<InstallmentProjectionService.Series> projetadas = new ArrayList<>();
         for (InstallmentProjectionService.Series serie :
                 installmentProjectionService.overviewFor(user.getEmail(), atual).series()) {
             if (serie.finished() || serie.remaining() <= 0) continue;
+            projetadas.add(serie);
             // A última vista é `remaining` meses antes da última: daí em diante,
             // uma parcela por mês (a projeção é por mês, não por dia)
             YearMonth vista = YearMonth.parse(serie.lastMonth()).minusMonths(serie.remaining());
@@ -145,21 +150,18 @@ public class CommitmentPanelService {
                 // provavelmente caiu e ainda não foi importada
                 if (mes.isBefore(atual) || mes.isAfter(ultimo)) continue;
                 parcelas.merge(mes, serie.installmentAmount(), BigDecimal::add);
-                if (DebtClassifier.classify(serie.description()).kind()
-                        != DebtClassifier.DebtKind.INSTALLMENT) {
-                    dividaProjetada.computeIfAbsent(mes, k -> new ArrayList<>())
-                            .add(serie.installmentAmount());
-                }
             }
         }
 
         Map<YearMonth, BigDecimal> dividas = new HashMap<>();
+        Map<UUID, RecurringDebtResolver.RecurringDebt> recorrentes =
+                recurringDebtResolver.debtsOf(user.getId());
         for (RecurringSeriesService.UpcomingDue due : recurringSeriesService
                 .upcomingExpenses(user.getId(), today, ultimo.atEndOfMonth())) {
-            if (!isRecurringDebt(due.name())) continue;
-            YearMonth mes = YearMonth.from(due.dueDate());
-            if (jaProjetada(dividaProjetada.get(mes), due.amount())) continue;
-            dividas.merge(mes, due.amount(), BigDecimal::add);
+            RecurringDebtResolver.RecurringDebt divida = recorrentes.get(due.seriesId());
+            if (divida == null || !divida.owes(due.dueDate())) continue;
+            if (jaProjetada(divida, due.amount(), projetadas)) continue;
+            dividas.merge(YearMonth.from(due.dueDate()), due.amount(), BigDecimal::add);
         }
 
         CommitmentsResponse.CommitmentIncome renda = income(user);
@@ -175,8 +177,10 @@ public class CommitmentPanelService {
             BigDecimal share = valorRenda != null
                     ? total.multiply(CEM).divide(valorRenda, 1, RoundingMode.HALF_UP)
                     : null;
-            // "Passar de" 40% é estritamente acima: exatamente no limite não avisa
-            boolean acima = share != null && share.compareTo(limite) > 0;
+            // "Passar de" 40% é estritamente acima: exatamente no limite não avisa.
+            // Compara sem dividir: 40,04% aparece como 40,0 e ainda assim passou
+            boolean acima = valorRenda != null
+                    && total.multiply(CEM).compareTo(valorRenda.multiply(limite)) > 0;
             if (share != null && (pico == null || share.compareTo(pico) > 0)) pico = share;
             passou |= acima;
             meses.add(new CommitmentsResponse.CommitmentMonth(
@@ -231,40 +235,32 @@ public class CommitmentPanelService {
             }
         }
 
-        if (usadas == 0) {
-            return new CommitmentsResponse.CommitmentIncome(null, "NONE", 0);
+        // Valor abaixo de meio centavo arredonda para zero, e zero não é renda
+        BigDecimal valor = scale2(soma);
+        if (valor.signum() == 0) {
+            return new CommitmentsResponse.CommitmentIncome(null, "NONE", 0, fontes.size());
         }
         return new CommitmentsResponse.CommitmentIncome(
-                scale2(soma), medida ? "MEASURED" : "SOURCES", usadas);
+                valor, medida ? "MEASURED" : "SOURCES", usadas, fontes.size() - usadas);
     }
 
     /**
-     * A recorrência é dívida? Parcelamento curto fica de fora porque a projeção
-     * de parcelas já o contou; o longo (financiamento em 48x) só aparece aqui.
+     * A projeção de parcelas já conta esta dívida? Decide a identidade do
+     * parcelamento, não o valor: a parcela que varia tem um valor na projeção (a
+     * última) e outro na recorrência (a mediana).
+     *
+     * <p>O agendamento à mão ainda sem lançamento não tem parcela para comparar.
+     * Para ele valem a chave da cobrança e o valor declarado, os dois sinais que
+     * a varredura usará para conciliá-lo.
      */
-    static boolean isRecurringDebt(String name) {
-        DebtClassifier.DebtSignal sinal = DebtClassifier.classify(name);
-        if (RECURRING_DEBT.contains(sinal.kind())) return true;
-        return sinal.kind() == DebtClassifier.DebtKind.INSTALLMENT
-                && sinal.total() != null
-                && sinal.total() > InstallmentProjectionService.MAX_PARCELAS;
-    }
-
-    /**
-     * A recorrência é a mesma dívida que a projeção já contou no mês? Mesmo
-     * valor, com folga de 2% (mínimo R$ 1,00) para juros e arredondamento.
-     * Cada valor projetado casa com uma recorrência só.
-     */
-    private static boolean jaProjetada(List<BigDecimal> projetadas, BigDecimal valor) {
-        if (projetadas == null || valor == null) return false;
-        for (int i = 0; i < projetadas.size(); i++) {
-            BigDecimal folga = projetadas.get(i).multiply(new BigDecimal("0.02")).max(BigDecimal.ONE);
-            if (projetadas.get(i).subtract(valor).abs().compareTo(folga) <= 0) {
-                projetadas.remove(i);
-                return true;
-            }
-        }
-        return false;
+    private static boolean jaProjetada(RecurringDebtResolver.RecurringDebt divida, BigDecimal valor,
+                                       List<InstallmentProjectionService.Series> projetadas) {
+        return projetadas.stream().anyMatch(p -> divida.linked()
+                ? divida.installmentKeys().contains(
+                        RecurringDebtResolver.installmentKey(p.description(), p.total()))
+                : divida.merchantKey().equals(MerchantKeyExtractor.deriveKey(p.description()))
+                        && p.installmentAmount().subtract(valor).abs()
+                        .compareTo(valor.multiply(SCHEDULED_BAND)) <= 0);
     }
 
     private static BigDecimal scale2(BigDecimal value) {

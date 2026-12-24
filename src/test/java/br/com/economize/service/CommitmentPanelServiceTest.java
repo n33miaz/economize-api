@@ -1,111 +1,131 @@
 package br.com.economize.service;
 
 import br.com.economize.dto.analytics.CommitmentsResponse;
+import br.com.economize.dto.analytics.CommitmentsResponse.CommitmentMonth;
 import br.com.economize.dto.analytics.IncomePatternResponse;
+import br.com.economize.dto.recurrence.CreateRecurringSeriesRequest;
+import br.com.economize.dto.recurrence.UpdateRecurringSeriesRequest;
+import br.com.economize.model.BankTransaction;
 import br.com.economize.model.IncomeSource;
+import br.com.economize.model.RecurringSeries;
 import br.com.economize.model.User;
+import br.com.economize.repository.BankTransactionRepository;
 import br.com.economize.repository.IncomeSourceRepository;
+import br.com.economize.repository.RecurringSeriesRepository;
 import br.com.economize.repository.UserRepository;
+import br.com.economize.service.recurrence.RecurrenceDetectionService;
+import br.com.economize.service.recurrence.RecurringDebtResolver;
 import br.com.economize.service.recurrence.RecurringSeriesService;
 import br.com.economize.service.wish.IncomePatternService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDate;
-import java.time.YearMonth;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
-import java.util.ArrayList;
+import java.time.ZoneOffset;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
  * Parcelas e compromissos contra a renda — a pergunta do Painel de Dívidas.
  *
- * <p>Hoje é 13/11/2026; a janela padrão dos testes vai de novembro a janeiro.
+ * <p><b>Contra banco e com os serviços de verdade.</b> O que o painel faz é
+ * juntar a projeção de parcelas com as recorrências, e é na junção que se conta
+ * a mesma dívida duas vezes ou nenhuma. Com os dois serviços dublados, o teste
+ * descreveria um par que eles nunca produzem juntos. Aqui o extrato é gravado, a
+ * varredura de recorrência roda e o painel lê o que ela deixou.
+ *
+ * <p>Hoje é 13/11/2026; a janela padrão dos testes começa em novembro.
  */
-@ExtendWith(MockitoExtension.class)
+@DataJpaTest
+@Import({CommitmentPanelService.class, InstallmentProjectionService.class,
+        RecurringSeriesService.class, RecurringDebtResolver.class, RecurrenceDetectionService.class,
+        CommitmentPanelServiceTest.RelogioFixo.class})
 class CommitmentPanelServiceTest {
 
     private static final String EMAIL = "dono@economize.test";
     private static final LocalDate HOJE = LocalDate.of(2026, 11, 13);
     private static final BigDecimal QUARENTA = new BigDecimal("40");
 
-    @Mock
-    private InstallmentProjectionService installmentProjectionService;
-    @Mock
-    private RecurringSeriesService recurringSeriesService;
-    @Mock
-    private IncomeSourceRepository incomeSourceRepository;
-    @Mock
-    private IncomePatternService incomePatternService;
-    @Mock
-    private UserRepository userRepository;
+    @TestConfiguration
+    static class RelogioFixo {
+        @Bean
+        Clock clock() {
+            ZoneId zona = ZoneId.of("America/Sao_Paulo");
+            return Clock.fixed(HOJE.atTime(12, 0).atZone(zona).toInstant(), zona);
+        }
+    }
 
+    @Autowired
     private CommitmentPanelService service;
+    @Autowired
+    private RecurrenceDetectionService detection;
+    @Autowired
+    private RecurringSeriesService recurringSeriesService;
+    @Autowired
+    private RecurringSeriesRepository seriesRepository;
+    @Autowired
+    private BankTransactionRepository transactionRepository;
+    @Autowired
+    private IncomeSourceRepository incomeSourceRepository;
+    @Autowired
+    private UserRepository userRepository;
+    // Medir a renda no extrato é outro assunto, com suíte própria
+    @MockitoBean
+    private IncomePatternService incomePatternService;
+
     private User user;
-    private final List<InstallmentProjectionService.Series> series = new ArrayList<>();
-    private final List<RecurringSeriesService.UpcomingDue> vencimentos = new ArrayList<>();
 
     @BeforeEach
     void setUp() {
-        Clock clock = Clock.fixed(HOJE.atTime(12, 0).atZone(ZoneId.of("America/Sao_Paulo")).toInstant(),
-                ZoneId.of("America/Sao_Paulo"));
-        service = new CommitmentPanelService(installmentProjectionService, recurringSeriesService,
-                incomeSourceRepository, incomePatternService, userRepository, clock, QUARENTA);
-        user = User.builder().id(UUID.randomUUID()).email(EMAIL).name("Dono").password("x").build();
-        lenient().when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user));
-        lenient().when(installmentProjectionService.overviewFor(EMAIL, YearMonth.of(2026, 11)))
-                .thenAnswer(inv -> new InstallmentProjectionService.Overview(
-                        series.size(), series.size(), BigDecimal.ZERO, series));
-        lenient().when(recurringSeriesService.upcomingExpenses(eq(user.getId()), eq(HOJE), any()))
-                .thenAnswer(inv -> vencimentos);
+        user = userRepository.save(User.builder().email(EMAIL).name("Dono").password("x")
+                .createdAt(OffsetDateTime.now(ZoneOffset.UTC)).build());
     }
+
+    // ------------------------------------------------------------------
+    // soma, percentual e limite
+    // ------------------------------------------------------------------
 
     @Test
     @DisplayName("Soma parcelas e dívidas por mês e calcula o percentual da renda")
     void somaPorMes() {
         // 1/3 vista em novembro: faltam dezembro e janeiro
-        parcela("Loja X - Parcela 1/3", "2027-01", 2, "100.00");
-        // Última parcela em novembro, a anterior foi vista em outubro
-        parcela("Mercadolivre - Parcela 2/3", "2026-11", 1, "50.00");
-        divida("financiamento veiculo", "2026-11-20", "800.00");
-        divida("financiamento veiculo", "2026-12-20", "800.00");
-        divida("financiamento veiculo", "2027-01-20", "800.00");
+        gasto("Loja X - Parcela 1/3", "2026-11-05", "100.00");
+        // Falta só a de novembro
+        gasto("Mercadolivre - Parcela 2/3", "2026-10-08", "50.00");
+        mensal("Financiamento veiculo", "2026-10-20", "800.00", "800.00", "800.00");
         // Assinatura não é dívida
-        divida("netflix", "2026-11-25", "40.00");
-        renda(salario("5000.00"));
+        mensal("Netflix", "2026-10-25", "40.00", "40.00", "40.00");
+        salario("5000.00");
 
-        CommitmentsResponse r = service.panel(user, HOJE, 3, QUARENTA);
+        CommitmentsResponse r = painel(3);
 
         assertThat(r.income().amount()).isEqualByComparingTo("5000.00");
         assertThat(r.income().origin()).isEqualTo("SOURCES");
-        assertThat(r.months()).extracting(CommitmentsResponse.CommitmentMonth::month)
+        assertThat(r.income().ignoredSources()).isZero();
+        assertThat(r.months()).extracting(CommitmentMonth::month)
                 .containsExactly("2026-11", "2026-12", "2027-01");
-        CommitmentsResponse.CommitmentMonth nov = r.months().get(0);
-        assertThat(nov.partial()).isTrue();
-        assertThat(nov.installments()).isEqualByComparingTo("50.00");
-        assertThat(nov.debts()).isEqualByComparingTo("800.00");
-        assertThat(nov.total()).isEqualByComparingTo("850.00");
-        assertThat(nov.shareOfIncome()).isEqualByComparingTo("17.0");
-        CommitmentsResponse.CommitmentMonth dez = r.months().get(1);
-        assertThat(dez.partial()).isFalse();
-        assertThat(dez.total()).isEqualByComparingTo("900.00");
-        assertThat(dez.shareOfIncome()).isEqualByComparingTo("18.0");
+        assertThat(r.months()).extracting(CommitmentMonth::partial).containsExactly(true, false, false);
+        assertThat(parcelas(r)).containsExactly("50.00", "100.00", "100.00");
+        assertThat(dividas(r)).containsExactly("800.00", "800.00", "800.00");
+        assertThat(r.months().get(0).total()).isEqualByComparingTo("850.00");
+        assertThat(r.months().get(0).shareOfIncome()).isEqualByComparingTo("17.0");
+        assertThat(r.months().get(1).shareOfIncome()).isEqualByComparingTo("18.0");
         assertThat(r.peakSharePct()).isEqualByComparingTo("18.0");
         assertThat(r.aboveThreshold()).isFalse();
         verifyNoInteractions(incomePatternService);
@@ -114,11 +134,11 @@ class CommitmentPanelServiceTest {
     @Test
     @DisplayName("Acima de 40% da renda o mês avisa; o limite vem na resposta")
     void avisaAcimaDoLimite() {
-        parcela("Loja X - Parcela 1/3", "2027-01", 2, "100.00");
-        divida("financiamento veiculo", "2026-12-20", "800.00");
-        renda(salario("2000.00"));
+        gasto("Loja X - Parcela 1/2", "2026-11-05", "100.00");
+        mensal("Financiamento veiculo", "2026-11-05", "800.00", "800.00", "800.00");
+        salario("2000.00");
 
-        CommitmentsResponse r = service.panel(user, HOJE, 3, QUARENTA);
+        CommitmentsResponse r = painel(3);
 
         assertThat(r.thresholdPct()).isEqualByComparingTo("40");
         assertThat(r.months().get(1).shareOfIncome()).isEqualByComparingTo("45.0");
@@ -134,28 +154,205 @@ class CommitmentPanelServiceTest {
     @Test
     @DisplayName("Exatamente no limite não avisa: o aviso é para quem PASSA de 40%")
     void exatamenteNoLimite() {
-        divida("emprestimo pessoal", "2026-12-05", "800.00");
-        renda(salario("2000.00"));
+        mensal("Emprestimo pessoal", "2026-11-05", "800.00", "800.00", "800.00");
+        salario("2000.00");
 
-        CommitmentsResponse r = service.panel(user, HOJE, 2, QUARENTA);
+        CommitmentsResponse r = painel(2);
 
         assertThat(r.months().get(1).shareOfIncome()).isEqualByComparingTo("40.0");
         assertThat(r.aboveThreshold()).isFalse();
     }
 
     @Test
+    @DisplayName("40,04% passa de 40%: a comparação é com o valor, não com o arredondado")
+    void comparaSemArredondar() {
+        mensal("Emprestimo pessoal", "2026-11-05", "4004.00", "4004.00", "4004.00");
+        salario("10000.00");
+
+        CommitmentsResponse r = painel(2);
+
+        assertThat(r.months().get(1).shareOfIncome()).isEqualByComparingTo("40.0");
+        assertThat(r.months().get(1).aboveThreshold()).isTrue();
+        assertThat(r.aboveThreshold()).isTrue();
+    }
+
+    // ------------------------------------------------------------------
+    // a mesma dívida vista pela projeção e pela recorrência
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("Empréstimo parcelado entra uma vez e para na última parcela")
+    void paraNaUltimaParcela() {
+        numerada("Emprestimo pessoal parcela %d/12", 10, "2026-11-10", "500.00", "500.00", "500.00");
+        salario("1200.00");
+
+        CommitmentsResponse r = painel(6);
+
+        assertThat(totais(r)).containsExactly("0.00", "500.00", "500.00", "0.00", "0.00", "0.00");
+        assertThat(parcelas(r)).containsExactly("0.00", "500.00", "500.00", "0.00", "0.00", "0.00");
+        assertThat(r.months().get(3).aboveThreshold()).isFalse();
+    }
+
+    @Test
+    @DisplayName("Empréstimo quitado não volta como dívida")
+    void emprestimoQuitado() {
+        numerada("Emprestimo pessoal parcela %d/12", 12, "2026-11-10", "500.00", "500.00", "500.00");
+        salario("1200.00");
+
+        assertThat(painel(6).months()).allSatisfy(m -> assertThat(m.total()).isZero());
+    }
+
+    @Test
+    @DisplayName("Financiamento longo, que só a recorrência vê, também acaba")
+    void financiamentoLongoAcaba() {
+        numerada("Financiamento veiculo %d/48", 46, "2026-11-10", "500.00", "500.00", "500.00");
+
+        assertThat(dividas(painel(6))).containsExactly("0.00", "500.00", "500.00", "0.00", "0.00", "0.00");
+    }
+
+    @Test
+    @DisplayName("Financiamento longo quitado não volta como dívida")
+    void financiamentoLongoQuitado() {
+        numerada("Financiamento veiculo %d/48", 48, "2026-11-10", "500.00", "500.00", "500.00");
+
+        assertThat(painel(6).months()).allSatisfy(m -> assertThat(m.total()).isZero());
+    }
+
+    @Test
+    @DisplayName("Cobrança que desliza de mês não perde a última parcela")
+    void ultimaParcelaDeslizada() {
+        // Âncora no comecinho do mês; a de novembro caiu no fim de outubro
+        gasto("Financiamento veiculo 44/48", "2026-08-02", "500.00");
+        gasto("Financiamento veiculo 45/48", "2026-09-02", "500.00");
+        gasto("Financiamento veiculo 46/48", "2026-10-02", "500.00");
+        gasto("Financiamento veiculo 47/48", "2026-10-31", "500.00");
+        detection.detectByUserId(user.getId());
+
+        assertThat(dividas(painel(3))).containsExactly("0.00", "500.00", "0.00");
+    }
+
+    @Test
+    @DisplayName("Parcela que varia de valor é a mesma dívida, contada uma vez")
+    void parcelaDecrescente() {
+        numerada("Financiamento %d/24", 15, "2026-11-10",
+                "1000.00", "980.00", "960.00", "940.00", "920.00", "900.00");
+        salario("2300.00");
+
+        CommitmentsResponse r = painel(3);
+
+        assertThat(parcelas(r)).containsExactly("0.00", "900.00", "900.00");
+        assertThat(dividas(r)).containsExactly("0.00", "0.00", "0.00");
+        assertThat(r.months().get(1).shareOfIncome()).isEqualByComparingTo("39.1");
+        assertThat(r.aboveThreshold()).isFalse();
+    }
+
+    @Test
+    @DisplayName("Apelido na linha do extrato não separa a dívida da sua projeção")
+    void apelidoNaoDuplica() {
+        numerada("Financiamento %d/24", 15, "2026-11-10",
+                "1000.00", "980.00", "960.00", "940.00", "920.00", "900.00");
+        BankTransaction ultima = transactionRepository.findAllByUserIdOrderByDateDesc(user.getId()).get(0);
+        ultima.setDisplayAlias("Carro");
+        transactionRepository.saveAndFlush(ultima);
+
+        assertThat(totais(painel(2))).containsExactly("0.00", "900.00");
+    }
+
+    @Test
+    @DisplayName("Duas dívidas de mesmo valor continuam sendo duas")
+    void mesmoValorDividasDiferentes() {
+        numerada("Emprestimo pessoal parcela %d/12", 8, "2026-11-10", "500.00", "500.00", "500.00");
+        mensal("Consorcio imovel", "2026-11-05", "500.00", "500.00", "500.00");
+
+        CommitmentsResponse r = painel(2);
+
+        assertThat(parcelas(r)).containsExactly("0.00", "500.00");
+        assertThat(dividas(r)).containsExactly("0.00", "500.00");
+    }
+
+    @Test
+    @DisplayName("Prestação sem número de parcela é dívida: a projeção não a vê")
+    void prestacaoSemNumero() {
+        mensal("Prestacao casa", "2026-11-10", "1000.00", "1000.00", "1000.00");
+        salario("2000.00");
+
+        CommitmentsResponse r = painel(3);
+
+        assertThat(dividas(r)).containsExactly("0.00", "1000.00", "1000.00");
+        assertThat(r.months().get(1).shareOfIncome()).isEqualByComparingTo("50.0");
+        assertThat(r.aboveThreshold()).isTrue();
+    }
+
+    @Test
+    @DisplayName("Renomear a série não tira a dívida do painel")
+    void renomearMantemDivida() {
+        mensal("Financiamento veiculo", "2026-11-10", "800.00", "800.00", "800.00");
+        RecurringSeries serie = seriesRepository.findAllByUserId(user.getId()).get(0);
+        recurringSeriesService.update(EMAIL, serie.getId(), new UpdateRecurringSeriesRequest(
+                "Carro", null, null, null, null, null, null, null, null));
+
+        assertThat(dividas(painel(2))).containsExactly("0.00", "800.00");
+    }
+
+    @Test
+    @DisplayName("Agendamento à mão, ainda sem lançamento, conta pelo nome")
+    void agendamentoSemLancamento() {
+        agendar("Financiamento veiculo", "800.00");
+
+        assertThat(dividas(painel(2))).containsExactly("800.00", "800.00");
+    }
+
+    @Test
+    @DisplayName("Agendamento à mão da dívida que a projeção já conta não soma de novo")
+    void agendamentoJaProjetado() {
+        gasto("Emprestimo pessoal parcela 2/12", "2026-11-10", "500.00");
+        agendar("Emprestimo pessoal", "500.00");
+
+        assertThat(totais(painel(2))).containsExactly("0.00", "500.00");
+    }
+
+    @Test
+    @DisplayName("Agendamento de valor bem diferente é outra dívida, mesmo com a chave igual")
+    void agendamentoDeOutraDivida() {
+        gasto("Emprestimo pessoal parcela 2/12", "2026-11-10", "500.00");
+        agendar("Emprestimo pessoal", "900.00");
+
+        assertThat(totais(painel(2))).containsExactly("900.00", "1400.00");
+    }
+
+    @Test
+    @DisplayName("Cobranças estornadas não são dívida a vencer")
+    void estornadasNaoContam() {
+        mensal("Financiamento veiculo", "2026-11-10", "800.00", "800.00", "800.00");
+        transactionRepository.findAllByUserIdOrderByDateDesc(user.getId())
+                .forEach(tx -> tx.setRefunded(true));
+
+        assertThat(dividas(painel(2))).containsExactly("0.00", "0.00");
+    }
+
+    @Test
+    @DisplayName("Parcela que deveria ter caído num mês passado não vira compromisso futuro")
+    void mesPassadoFica() {
+        // Vista em julho, faltam 3: agosto, setembro e outubro — todos passados
+        gasto("Loja Y - Parcela 2/5", "2026-07-10", "70.00");
+
+        assertThat(totais(painel(2))).containsExactly("0.00", "0.00");
+    }
+
+    // ------------------------------------------------------------------
+    // renda
+    // ------------------------------------------------------------------
+
+    @Test
     @DisplayName("Sem renda confirmada não há percentual nem aviso — e vale não conta como renda")
     void semRenda() {
-        divida("financiamento veiculo", "2026-12-20", "800.00");
-        IncomeSource vale = fonte(IncomeSource.Kind.MEAL_VOUCHER, "900.00", true);
-        IncomeSource naoConfirmada = fonte(IncomeSource.Kind.SALARY, "5000.00", false);
-        renda(vale, naoConfirmada);
+        mensal("Financiamento veiculo", "2026-11-05", "800.00", "800.00", "800.00");
+        fonte(IncomeSource.Kind.MEAL_VOUCHER, "900.00", true);
+        fonte(IncomeSource.Kind.SALARY, "5000.00", false);
 
-        CommitmentsResponse r = service.panel(user, HOJE, 3, QUARENTA);
+        CommitmentsResponse r = painel(3);
 
-        assertThat(r.income().amount()).isNull();
-        assertThat(r.income().origin()).isEqualTo("NONE");
-        assertThat(r.income().sources()).isZero();
+        assertThat(r.income()).isEqualTo(new CommitmentsResponse.CommitmentIncome(null, "NONE", 0, 0));
         assertThat(r.months()).allSatisfy(m -> {
             assertThat(m.shareOfIncome()).isNull();
             assertThat(m.aboveThreshold()).isFalse();
@@ -167,50 +364,52 @@ class CommitmentPanelServiceTest {
     }
 
     @Test
+    @DisplayName("Renda que arredonda para zero é renda desconhecida, não erro")
+    void rendaQueArredondaParaZero() {
+        fonte(IncomeSource.Kind.SALARY, "0.001", true);
+
+        CommitmentsResponse r = painel(1);
+
+        assertThat(r.income()).isEqualTo(new CommitmentsResponse.CommitmentIncome(null, "NONE", 0, 1));
+        assertThat(r.months().get(0).shareOfIncome()).isNull();
+    }
+
+    @Test
     @DisplayName("Fonte cadastrada sem valor usa o padrão medido no extrato")
     void rendaMedida() {
         IncomeSource semValor = fonte(IncomeSource.Kind.SALARY, null, true);
-        renda(semValor);
         IncomePatternResponse.Pattern padrao = new IncomePatternResponse.Pattern(
                 "BUSINESS_DAY_FROM_START", 5, 4, 6, 4, HOJE.minusMonths(4), HOJE.minusMonths(1),
                 new BigDecimal("3000.00"), "HIGH", "por volta do 5º dia útil");
-        when(incomePatternService.analyze(EMAIL)).thenReturn(new IncomePatternResponse("READY", null, HOJE,
-                List.of(new IncomePatternResponse.SourcePattern(semValor.getId(), null, "SALARY", "Salário",
-                        true, "MEASURED", padrao, List.of(), List.of(), null)),
-                null, null, null));
+        medido(new IncomePatternResponse.SourcePattern(semValor.getId(), null, "SALARY", "Salário",
+                true, "MEASURED", padrao, List.of(), List.of(), null));
 
-        CommitmentsResponse r = service.panel(user, HOJE, 1, QUARENTA);
+        CommitmentsResponse r = painel(1);
 
         assertThat(r.income().amount()).isEqualByComparingTo("3000.00");
         assertThat(r.income().origin()).isEqualTo("MEASURED");
         assertThat(r.income().sources()).isEqualTo(1);
+        assertThat(r.income().ignoredSources()).isZero();
     }
 
     @Test
-    @DisplayName("Empréstimo com 3/12 na descrição entra uma vez, não pela projeção e pela recorrência")
-    void naoContaDuasVezes() {
-        parcela("Emprestimo pessoal 3/12", "2027-09", 10, "500.00");
-        divida("emprestimo pessoal", "2026-12-05", "500.00");
-        renda(salario("5000.00"));
+    @DisplayName("Fonte confirmada sem valor nem histórico é contada como ignorada")
+    void rendaParcial() {
+        salario("3000.00");
+        fonte(IncomeSource.Kind.OTHER, null, true);
+        medido();
 
-        CommitmentsResponse r = service.panel(user, HOJE, 2, QUARENTA);
+        CommitmentsResponse r = painel(1);
 
-        CommitmentsResponse.CommitmentMonth dez = r.months().get(1);
-        assertThat(dez.installments()).isEqualByComparingTo("500.00");
-        assertThat(dez.debts()).isEqualByComparingTo("0.00");
-        assertThat(dez.total()).isEqualByComparingTo("500.00");
+        assertThat(r.income().amount()).isEqualByComparingTo("3000.00");
+        assertThat(r.income().origin()).isEqualTo("SOURCES");
+        assertThat(r.income().sources()).isEqualTo(1);
+        assertThat(r.income().ignoredSources()).isEqualTo(1);
     }
 
-    @Test
-    @DisplayName("Parcela que deveria ter caído num mês passado não vira compromisso futuro")
-    void mesPassadoFica() {
-        // Vista em julho, faltam 3: agosto, setembro e outubro — todos passados
-        parcela("Loja Y - Parcela 2/5", "2026-10", 3, "70.00");
-
-        CommitmentsResponse r = service.panel(user, HOJE, 2, QUARENTA);
-
-        assertThat(r.months()).allSatisfy(m -> assertThat(m.total()).isEqualByComparingTo("0.00"));
-    }
+    // ------------------------------------------------------------------
+    // parâmetros
+    // ------------------------------------------------------------------
 
     @Test
     @DisplayName("Janela e limite fora da faixa respondem erro de validação")
@@ -235,28 +434,79 @@ class CommitmentPanelServiceTest {
         assertThat(r.thresholdPct()).isEqualByComparingTo("40");
     }
 
-    private void parcela(String descricao, String ultimoMes, int faltam, String valor) {
-        BigDecimal v = new BigDecimal(valor);
-        series.add(new InstallmentProjectionService.Series(descricao, 12, 1, faltam, v,
-                v.multiply(BigDecimal.valueOf(faltam)), "2026-01", ultimoMes, false));
+    // ------------------------------------------------------------------
+    // extrato, séries e renda de teste
+    // ------------------------------------------------------------------
+
+    private CommitmentsResponse painel(int meses) {
+        return service.panel(user, HOJE, meses, QUARENTA);
     }
 
-    private void divida(String nome, String vencimento, String valor) {
-        vencimentos.add(new RecurringSeriesService.UpcomingDue(UUID.randomUUID(), nome, null,
-                LocalDate.parse(vencimento), new BigDecimal(valor), false));
+    private static List<String> parcelas(CommitmentsResponse r) {
+        return r.months().stream().map(m -> m.installments().toPlainString()).toList();
     }
 
-    private IncomeSource salario(String valor) {
-        return fonte(IncomeSource.Kind.SALARY, valor, true);
+    private static List<String> dividas(CommitmentsResponse r) {
+        return r.months().stream().map(m -> m.debts().toPlainString()).toList();
+    }
+
+    private static List<String> totais(CommitmentsResponse r) {
+        return r.months().stream().map(m -> m.total().toPlainString()).toList();
+    }
+
+    private void gasto(String descricao, String dia, String valor) {
+        transactionRepository.save(BankTransaction.builder()
+                .user(user).transactionId(UUID.randomUUID().toString()).type("DEBIT")
+                .amount(new BigDecimal(valor).negate()).description(descricao)
+                .date(LocalDate.parse(dia).atTime(12, 0).atOffset(ZoneOffset.UTC))
+                .build());
+    }
+
+    /** Uma cobrança por mês até {@code ultima}, e a varredura que a reconhece. */
+    private void mensal(String descricao, String ultima, String... valores) {
+        for (int i = 0; i < valores.length; i++) {
+            gasto(descricao, mesesAntes(ultima, valores.length - 1 - i), valores[i]);
+        }
+        detection.detectByUserId(user.getId());
+    }
+
+    /**
+     * O mesmo, com a parcela numerada: {@code numero} é a da última cobrança. A
+     * varredura roda também antes dela, como na vida real — por isso o nome da
+     * série guarda o número de uma parcela antiga.
+     */
+    private void numerada(String modelo, int numero, String ultima, String... valores) {
+        gasto(String.format(modelo, numero - valores.length), mesesAntes(ultima, valores.length), valores[0]);
+        for (int i = 0; i < valores.length; i++) {
+            int antes = valores.length - 1 - i;
+            if (antes == 0) detection.detectByUserId(user.getId());
+            gasto(String.format(modelo, numero - antes), mesesAntes(ultima, antes), valores[i]);
+        }
+        detection.detectByUserId(user.getId());
+        assertThat(seriesRepository.findAllByUserId(user.getId())).isNotEmpty();
+    }
+
+    private static String mesesAntes(String dia, int meses) {
+        return LocalDate.parse(dia).minusMonths(meses).toString();
+    }
+
+    private void agendar(String nome, String valor) {
+        recurringSeriesService.create(EMAIL, new CreateRecurringSeriesRequest(nome, "EXPENSE", "MONTHLY",
+                20, new BigDecimal(valor), null, null, null, null, null));
+    }
+
+    private void salario(String valor) {
+        fonte(IncomeSource.Kind.SALARY, valor, true);
     }
 
     private IncomeSource fonte(IncomeSource.Kind kind, String valor, boolean confirmada) {
-        return IncomeSource.builder().id(UUID.randomUUID()).kind(kind).name(kind.name())
-                .expectedAmount(valor != null ? new BigDecimal(valor) : null)
-                .confirmed(confirmada).active(true).build();
+        return incomeSourceRepository.saveAndFlush(IncomeSource.builder().user(user).kind(kind)
+                .name(kind.name()).expectedAmount(valor != null ? new BigDecimal(valor) : null)
+                .confirmed(confirmada).active(true).build());
     }
 
-    private void renda(IncomeSource... fontes) {
-        when(incomeSourceRepository.findAllByUserIdAndActiveTrue(user.getId())).thenReturn(List.of(fontes));
+    private void medido(IncomePatternResponse.SourcePattern... fontes) {
+        when(incomePatternService.analyze(EMAIL)).thenReturn(
+                new IncomePatternResponse("READY", null, HOJE, List.of(fontes), null, null, null));
     }
 }
