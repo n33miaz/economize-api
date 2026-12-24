@@ -233,13 +233,13 @@ public class XlsxParser implements StatementParserStrategy {
                 ? cell.getCachedFormulaResultType() : cell.getCellType();
         // Fórmula salva sem o resultado: o POI responderia zero
         if (cell instanceof XSSFCell xssf && cell.getCellType() == CellType.FORMULA && xssf.getRawValue() == null) {
-            throw CsvParser.unreadableAmount(cell.toString(), lineNumber);
+            throw AmountReader.unreadable(cell.toString(), lineNumber);
         }
         BigDecimal value = switch (type) {
             case BLANK -> null;
             case NUMERIC -> BigDecimal.valueOf(cell.getNumericCellValue());
-            case STRING -> CsvParser.readAmount(cell.getStringCellValue(), lineNumber);
-            default -> throw CsvParser.unreadableAmount(cell.toString(), lineNumber);
+            case STRING -> AmountReader.read(cell.getStringCellValue(), lineNumber);
+            default -> throw AmountReader.unreadable(cell.toString(), lineNumber);
         };
         // A conta em ponto flutuante traz mais casas do que o banco guarda; sem
         // arredondar igual, o reenvio não casaria com a linha já gravada

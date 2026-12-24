@@ -2,6 +2,9 @@ package br.com.economize.service.statement.parser;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -113,6 +116,71 @@ class CsvParserFormatsTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
+    @ParameterizedTest(name = "delimitador {0}")
+    @ValueSource(strings = {";", ","})
+    @DisplayName("Cabeçalho entre aspas é lido como as linhas de baixo")
+    void cabecalhoEntreAspas(String delimitador) {
+        List<ParsedTransaction> lidas = ler("""
+                Extrato
+
+                "Data"|"Identificador"|"Descrição"|"Valor"|"Saldo%s final"
+                "01/05/2026"|"ABC-1"|"MERCADO"|"-45,90"|"10,00"
+                """.formatted(delimitador).replace("|", delimitador));
+
+        assertThat(lidas).singleElement().satisfies(tx -> {
+            assertThat(tx.getAmount()).isEqualByComparingTo("-45.90");
+            assertThat(tx.getDescription()).isEqualTo("MERCADO");
+            assertThat(tx.getExternalId()).isEqualTo("ABC-1");
+        });
+    }
+
+    @Test
+    @DisplayName("Aspas soltas no preâmbulo não escondem o cabeçalho")
+    void aspasSoltasNoPreambulo() {
+        assertThat(ler("""
+                "Extrato
+                "Conta" corrente;x
+                Data;Descrição;Valor
+                01/05/2026;MERCADO;-45,90
+                """)).hasSize(1);
+    }
+
+    // ------------------------------------------------- a fatura do cartão
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', value = {
+            "date,title,amount            | ''",
+            "date,category,title,amount   | outros,",
+            "\"date\",\"title\",\"amount\"  | ''"
+    })
+    @DisplayName("Fatura de cartão: compra sai, estorno e pagamento entram")
+    void faturaDeCartao(String cabecalho, String categoria) {
+        List<ParsedTransaction> lidas = ler(cabecalho + """
+
+                2026-05-01,%1$sLOJA EXEMPLO,"1.234,56"
+                2026-05-02,%1$sCAFE,12.34
+                2026-05-03,%1$sEstorno LOJA EXEMPLO,-20.00
+                2026-05-04,%1$sPagamento recebido,"- 1.500,00"
+                """.formatted(categoria));
+
+        assertThat(lidas).extracting(tx -> tx.getAmount().toPlainString())
+                .containsExactly("-1234.56", "-12.34", "20.00", "1500.00");
+        assertThat(lidas).extracting(ParsedTransaction::getType)
+                .containsExactly("DEBIT", "DEBIT", "CREDIT", "CREDIT");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"date,description,amount", "date,title,amount,balance", "title,date,amount",
+            "date;title;amount"})
+    @DisplayName("Cabeçalho parecido com o da fatura mantém o sinal do arquivo")
+    void cabecalhoParecidoNaoInverte(String cabecalho) {
+        String linha = cabecalho.startsWith("title") ? "X,2026-05-01,-45.90" : "2026-05-01,X,-45.90,0";
+        String csv = cabecalho + "\n" + (cabecalho.contains(";") ? linha.replace(',', ';') : linha) + "\n";
+
+        assertThat(ler(csv)).singleElement()
+                .extracting(ParsedTransaction::getType).isEqualTo("DEBIT");
+    }
+
     // ------------------------------------------------------------ as datas
 
     @Test
@@ -222,6 +290,20 @@ class CsvParserFormatsTest {
                 .containsExactly("1234", "-1234567", "0.5");
     }
 
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource(delimiter = '|', value = {
+            "1.234    | 1234",
+            "-1.234   | -1234",
+            "1.234,56 | 1234.56",
+            "1,234.56 | 1234.56",
+            "12.34    | 12.34"
+    })
+    @DisplayName("Milhar e decimal, nas duas escritas")
+    void milharEDecimal(String escrito, String esperado) {
+        assertThat(ler("Data;Descrição;Valor\n01/05/2026;X;" + escrito + "\n")).singleElement()
+                .extracting(tx -> tx.getAmount().toPlainString()).isEqualTo(esperado);
+    }
+
     @Test
     @DisplayName("Célula vazia de data ou valor pula a linha")
     void celulaVaziaPulaALinha() {
@@ -278,6 +360,32 @@ class CsvParserFormatsTest {
         assertThat(ler(csv)).extracting(ParsedTransaction::getExternalId)
                 .containsExactlyElementsOf(
                         ler(csv).stream().map(ParsedTransaction::getExternalId).toList());
+    }
+
+    @Test
+    @DisplayName("Linha que já era lida certa mantém o mesmo id")
+    void idDeLinhaJaLidaCertaNaoMuda() {
+        assertThat(ler("""
+                Data;Descrição;Valor
+                01/05/2026;CAFE;-8,00
+                01/05/2026;CAFE;-8,00
+                02/05/2026;MERCADO;1.234
+                """)).extracting(ParsedTransaction::getExternalId).containsExactly(
+                        "CSV-20260501--8.00-2e799d-0",
+                        "CSV-20260501--8.00-2e799d-1",
+                        "CSV-20260502-1234-38d5a243-0");
+    }
+
+    @Test
+    @DisplayName("Fatura de cartão: o id vem do valor escrito no arquivo, como sempre veio")
+    void idDaFaturaNaoMudaComOSinal() {
+        assertThat(ler("""
+                date,title,amount
+                2026-05-01,CAFE,8.00
+                2026-05-04,Pagamento recebido,-500.00
+                """)).extracting(ParsedTransaction::getExternalId).containsExactly(
+                        "CSV-20260501-8.00-2e799d-0",
+                        "CSV-20260504--500.00-ad488221-0");
     }
 
     // -------------------------------------------------------- a codificação

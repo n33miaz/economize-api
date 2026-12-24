@@ -79,16 +79,12 @@ public class TxtParser implements StatementParserStrategy {
         if (matcher == null) return null;
         String date = matcher.group(1);
         String desc = matcher.group(2) != null ? matcher.group(2).trim() : matcher.group(3).trim();
-        String rawValue = matcher.group(4).replace("R$", "").replace(" ", "").trim();
-        boolean negative = rawValue.startsWith("-");
-        if (negative) rawValue = rawValue.substring(1);
-        BigDecimal value;
-        try {
-            value = new BigDecimal(rawValue.replace(".", "").replace(",", "."));
-            if (negative) value = value.negate();
-        } catch (NumberFormatException e) {
-            return null;
-        }
+        String rawValue = matcher.group(4).replace(" ", "");
+        // tabulação separa colunas: o que vem dos dois lados não é um número só
+        if (rawValue.chars().anyMatch(Character::isWhitespace)) return null;
+        // no TXT o ponto só chega aqui como milhar: o padrão exige vírgula nos centavos
+        BigDecimal value = AmountReader.parse(rawValue.replace(".", ""));
+        if (value == null) return null;
         OffsetDateTime parsedDate;
         try {
             parsedDate = LocalDate.parse(date, DATE).atStartOfDay().atOffset(ZoneOffset.UTC);

@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.StringReader;
+import java.io.UncheckedIOException;
 import java.math.BigDecimal;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
@@ -27,6 +28,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -50,11 +52,14 @@ public class CsvParser implements StatementParserStrategy {
     private static final int HEADER_SEARCH_LIMIT = 20;
     private static final Pattern ACCENTS = Pattern.compile("\\p{M}+");
 
-    /** "1.234" e "1.234.567": ponto de milhar, sem centavos. */
-    private static final Pattern THOUSANDS_ONLY = Pattern.compile("[+-]?[1-9]\\d{0,2}(?:\\.\\d{3})++");
-    /** Só dígitos: o BigDecimal aceitaria também "1e999999999". */
-    private static final Pattern PLAIN_NUMBER = Pattern.compile("[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)");
-    private static final int MAX_AMOUNT_LENGTH = 40;
+    /**
+     * Cabeçalhos da exportação de fatura de cartão, comparados inteiros. Só
+     * neles o sinal é o contrário do extrato: compra positiva, pagamento e
+     * estorno negativos. Quem decide é o cabeçalho, nunca os valores.
+     */
+    private static final Set<List<String>> CARD_HEADERS = Set.of(
+            List.of("date", "title", "amount"),
+            List.of("date", "category", "title", "amount"));
 
     private final StatementImportProperties limits;
 
@@ -96,17 +101,12 @@ public class CsvParser implements StatementParserStrategy {
 
         List<ParsedTransaction> result = new ArrayList<>();
         String body = String.join("\n", lines.subList(header.lineIndex + 1, lines.size()));
-        CSVFormat format = CSVFormat.DEFAULT.builder()
-                .setDelimiter(header.delimiter)
-                .setIgnoreEmptyLines(true)
-                .setIgnoreSurroundingSpaces(true)
-                .build();
 
         // n-ésima ocorrência do mesmo (data, valor, descrição) dentro do arquivo:
         // torna o id posicional estável entre exportações de janelas diferentes
         Map<String, Integer> occurrences = new HashMap<>();
 
-        try (CSVParser parser = new CSVParser(new StringReader(body), format)) {
+        try (CSVParser parser = new CSVParser(new StringReader(body), format(header.delimiter))) {
             for (CSVRecord rec : parser) {
                 ParsedTransaction tx = mapRow(rec, header, occurrences,
                         header.lineIndex + 1 + parser.getCurrentLineNumber());
@@ -116,6 +116,15 @@ public class CsvParser implements StatementParserStrategy {
             throw new IllegalStateException("Falha ao ler CSV", e);
         }
         return result;
+    }
+
+    /** O mesmo leitor para o cabeçalho e para as linhas. */
+    private static CSVFormat format(char delimiter) {
+        return CSVFormat.DEFAULT.builder()
+                .setDelimiter(delimiter)
+                .setIgnoreEmptyLines(true)
+                .setIgnoreSurroundingSpaces(true)
+                .build();
     }
 
     private ParsedTransaction mapRow(CSVRecord rec, HeaderInfo header, Map<String, Integer> occurrences,
@@ -129,8 +138,9 @@ public class CsvParser implements StatementParserStrategy {
             log.warn("Data CSV inválida '{}', ignorando linha", rawDate);
             return null;
         }
-        BigDecimal value = readAmount(rawAmount, lineNumber);
-        if (value == null) return null;
+        BigDecimal written = AmountReader.read(rawAmount, lineNumber);
+        if (written == null) return null;
+        BigDecimal value = header.card ? written.negate() : written;
 
         // Inter: Histórico ("Pix enviado") + Descrição ("Fulano") juntos formam a
         // mesma identidade que o app de notificação/OFX enxerga
@@ -145,7 +155,9 @@ public class CsvParser implements StatementParserStrategy {
         String description = desc.toString().trim();
 
         String bankId = header.idIdx >= 0 ? cell(rec, header.idIdx) : null;
-        String externalId = bankId != null ? bankId : positionalId(date, value, description, occurrences);
+        // O id usa o valor como está no arquivo: a fatura importada antes de o
+        // sinal ser lido certo é reconhecida, e o reenvio não a duplica
+        String externalId = bankId != null ? bankId : positionalId(date, written, description, occurrences);
 
         return ParsedTransaction.builder()
                 .externalId(externalId)
@@ -183,8 +195,8 @@ public class CsvParser implements StatementParserStrategy {
     }
 
     private HeaderInfo tryHeader(String line, int lineIndex, char delimiter) {
-        String[] cells = line.split(Pattern.quote(String.valueOf(delimiter)), -1);
-        if (cells.length < 2) return null;
+        List<String> names = headerNames(line, delimiter);
+        if (names.size() < 2) return null;
 
         int dateIdx = -1;
         int amountIdx = -1;
@@ -192,8 +204,8 @@ public class CsvParser implements StatementParserStrategy {
         int historicoIdx = -1;
         int descricaoIdx = -1;
 
-        for (int i = 0; i < cells.length; i++) {
-            String name = normalizeHeader(cells[i]);
+        for (int i = 0; i < names.size(); i++) {
+            String name = names.get(i);
             if (name.isEmpty()) continue;
             if (dateIdx < 0 && (name.equals("data") || name.equals("date") || name.startsWith("data "))) {
                 dateIdx = i;
@@ -221,7 +233,20 @@ public class CsvParser implements StatementParserStrategy {
         if (historicoIdx >= 0) descIdxs.add(historicoIdx);
         if (descricaoIdx >= 0) descIdxs.add(descricaoIdx);
 
-        return new HeaderInfo(lineIndex, delimiter, dateIdx, amountIdx, idIdx, descIdxs);
+        return new HeaderInfo(lineIndex, delimiter, dateIdx, amountIdx, idIdx, descIdxs,
+                CARD_HEADERS.contains(names) && delimiter == ',');
+    }
+
+    /** Vazio quando a linha não é CSV válido: preâmbulo com aspas soltas, por exemplo. */
+    private List<String> headerNames(String line, char delimiter) {
+        try (CSVParser parser = new CSVParser(new StringReader(line), format(delimiter))) {
+            return parser.stream().findFirst().stream()
+                    .flatMap(CSVRecord::stream)
+                    .map(this::normalizeHeader)
+                    .toList();
+        } catch (IOException | UncheckedIOException e) {
+            return List.of();
+        }
     }
 
     private String normalizeHeader(String raw) {
@@ -235,48 +260,6 @@ public class CsvParser implements StatementParserStrategy {
         if (idx < 0 || idx >= rec.size()) return null;
         String value = rec.get(idx);
         return value == null || value.isBlank() ? null : value.trim();
-    }
-
-    /**
-     * Lê um valor em texto como os bancos brasileiros escrevem, para CSV e
-     * XLSX. Valor preenchido e ilegível recusa o arquivo: pular a linha deixava
-     * o extrato incompleto sem ninguém saber.
-     *
-     * @return nulo só quando não há nada escrito, nem que seja espaço não-quebrável
-     */
-    static BigDecimal readAmount(String raw, long lineNumber) {
-        String text = raw.replace('\u00A0', ' ').strip();
-        if (text.isEmpty()) return null;
-        if (text.length() > MAX_AMOUNT_LENGTH) throw unreadableAmount(text, lineNumber);
-        String number = normalizeNumber(text);
-        if (!PLAIN_NUMBER.matcher(number).matches()) throw unreadableAmount(text, lineNumber);
-        return new BigDecimal(number);
-    }
-
-    static IllegalArgumentException unreadableAmount(String raw, long lineNumber) {
-        String shown = raw.length() > MAX_AMOUNT_LENGTH ? raw.substring(0, MAX_AMOUNT_LENGTH) + "..." : raw;
-        return new IllegalArgumentException("Linha " + lineNumber + ": não foi possível ler o valor \""
-                + shown + "\". Nada foi importado; corrija o valor e envie o arquivo de novo.");
-    }
-
-    private static String normalizeNumber(String raw) {
-        // `\s` NÃO casa com espaço não-quebrável, e é justamente ele que o
-        // Flash põe entre "R$" e o número ("-R$ 609,79"): o valor chegava
-        // ao BigDecimal com o U+00A0 no meio, estourava, e o extrato inteiro
-        // era descartado linha a linha como "valor ilegível". `\h` cobre os
-        // dois — é a mesma armadilha que já mordeu o resumo do relatório.
-        String value = raw.replace("R$", "").replaceAll("[\\s\\h]+", "").trim();
-        if (THOUSANDS_ONLY.matcher(value).matches()) return value.replace(".", "");
-        int lastComma = value.lastIndexOf(',');
-        int lastDot = value.lastIndexOf('.');
-        if (lastComma > lastDot) {
-            // Vírgula como decimal (PT-BR)
-            value = value.replace(".", "").replace(",", ".");
-        } else if (lastDot > lastComma) {
-            // Ponto como decimal (EN)
-            value = value.replace(",", "");
-        }
-        return value;
     }
 
     private OffsetDateTime parseDate(String raw) {
@@ -316,6 +299,6 @@ public class CsvParser implements StatementParserStrategy {
     }
 
     private record HeaderInfo(int lineIndex, char delimiter, int dateIdx, int amountIdx,
-                              int idIdx, List<Integer> descIdxs) {
+                              int idIdx, List<Integer> descIdxs, boolean card) {
     }
 }

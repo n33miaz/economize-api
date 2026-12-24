@@ -226,4 +226,42 @@ class StatementRowIdentityTest {
         assertThat(gravadas).extracting(BankTransaction::getDescription)
                 .containsExactly("CAFE", "MERCADO", "PADARIA");
     }
+
+    @Test
+    @DisplayName("O mesmo CSV de conta duas vezes não traz nada novo")
+    void csvRepetidoNaoDuplica() {
+        String linhas = """
+                Data;Descrição;Valor
+                05/03/2026;CAFE;-8,00
+                05/03/2026;CAFE;-8,00
+                05/03/2026;MERCADO;-1.234,56
+                """;
+        importarCsv(linhas);
+        BankStatementService.ImportResult segunda = importarCsv("Extrato\n\n" + linhas);
+
+        assertThat(segunda.transactionsImported()).isZero();
+        assertThat(gravadas).hasSize(3);
+    }
+
+    @Test
+    @DisplayName("Fatura gravada com o sinal antigo e reenviada: só entra a linha nova, com o sinal certo")
+    void faturaComSinalAntigoNaoDuplica() {
+        // a mesma linha, como era gravada antes: positiva, com este id
+        gravarComIdAntigo("CSV-20260305-8.00-2e799d-0", "8.00", "CAFE");
+
+        BankStatementService.ImportResult reenvio = importarCsv("""
+                date,title,amount
+                2026-03-05,CAFE,8.00
+                2026-03-06,PADARIA,12.00
+                """);
+
+        assertThat(reenvio.transactionsImported()).isEqualTo(1);
+        assertThat(gravadas).extracting(BankTransaction::getAmount)
+                .usingElementComparator(BigDecimal::compareTo)
+                .containsExactly(new BigDecimal("8"), new BigDecimal("-12"));
+    }
+
+    private BankStatementService.ImportResult importarCsv(String conteudo) {
+        return importar("extrato.csv", conteudo.getBytes(StandardCharsets.UTF_8));
+    }
 }

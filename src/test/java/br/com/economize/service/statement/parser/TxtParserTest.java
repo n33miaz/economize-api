@@ -118,6 +118,12 @@ class TxtParserTest {
     }
 
     @Test
+    @DisplayName("Tabulação separa colunas e não junta dois números num valor")
+    void tabulacaoNaoEMilhar() {
+        assertThat(ler("05/03/2026   MERCADO   1\t234,00")).isEmpty();
+    }
+
+    @Test
     @DisplayName("Linha digitável na descrição não é valor")
     void corridaLongaDeDigitosNaoEValor() {
         assertThat(ler("05/03/2026   BOLETO " + "1234567890".repeat(4) + "   -150,00"))
