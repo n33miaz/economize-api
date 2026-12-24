@@ -354,7 +354,7 @@ public class BankStatementService {
             if (tx.getExternalId() != null && !seenInFile.add(tx.getExternalId())) continue;
             BankTransaction known = knownById.get(tx.getExternalId());
             if (known != null) {
-                ledger.consume(tx.getDate(), tx.getAmount(), normalized);
+                ledger.consume(known);
                 if (tx.isInternalTransfer()) skippedInternal.add(new Candidate(tx, normalized));
                 // A origem chega junto com a linha nova, mas a linha nova é
                 // descartada — a que ficou é a mesma transação e precisa herdá-la.
@@ -380,7 +380,8 @@ public class BankStatementService {
         List<Candidate> unmatched = new ArrayList<>();
         int reconciled = 0;
         for (Candidate c : candidates) {
-            if (ledger.consumeExact(c.tx().getDate(), c.tx().getAmount(), c.normalized())) {
+            if (ledger.consumeExact(c.tx().getDate(), c.tx().getAmount(), c.normalized(),
+                    c.tx().getAccountId())) {
                 reconciled++;
                 if (c.tx().isInternalTransfer()) skippedInternal.add(c);
             } else {
@@ -388,10 +389,11 @@ public class BankStatementService {
             }
         }
 
-        // 3º passe: o mesmo lançamento descrito de outro jeito por outro formato
+        // 3º passe: o mesmo lançamento descrito de outro jeito por outro formato,
+        // nunca entre duas contas conhecidas e diferentes
         List<Candidate> fresh = new ArrayList<>();
         for (Candidate c : unmatched) {
-            if (ledger.consumeAny(c.tx().getDate(), c.tx().getAmount())) {
+            if (ledger.consumeAny(c.tx().getDate(), c.tx().getAmount(), c.tx().getAccountId())) {
                 reconciled++;
                 if (c.tx().isInternalTransfer()) skippedInternal.add(c);
             } else {
@@ -743,57 +745,71 @@ public class BankStatementService {
     }
 
     /**
-     * Ledger de reconciliação entre fontes: conta quantas transações já existem
+     * Ledger de reconciliação entre fontes: guarda as transações que já existem
      * para cada trinca (dia, valor, descrição normalizada) dentro da janela do
      * arquivo — e um segundo nível só (dia, valor) para o mesmo lançamento
      * descrito de forma diferente por formatos distintos (o OFX do Inter tem
-     * "Cp :NNN-Fulano" onde o CSV tem "Fulano"). O consumo é por contagem:
+     * "Cp :NNN-Fulano" onde o CSV tem "Fulano"). Cada linha é usada uma vez:
      * duas compras idênticas no mesmo dia continuam sendo duas — só o excedente
      * do arquivo é importado. Os dois níveis são consumidos em passes separados
      * (ver {@code persist}): misturados, uma descrição diferente consumia o
      * crédito reservado ao casamento exato de outra transação.
      */
     static class ReconciliationLedger {
-        private final Map<String, Integer> exact = new java.util.HashMap<>();
-        private final Map<String, Integer> byDayAmount = new java.util.HashMap<>();
+        // linhas gravadas que ainda não foram usadas, por dia e valor
+        private final Map<String, List<BankTransaction>> available = new java.util.HashMap<>();
 
         ReconciliationLedger(List<BankTransaction> existing) {
             for (BankTransaction tx : existing) {
-                String base = dayAmountKey(tx.getDate(), tx.getAmount());
-                byDayAmount.merge(base, 1, Integer::sum);
-                if (tx.getNormalizedDescription() != null && !tx.getNormalizedDescription().isBlank()) {
-                    exact.merge(base + "|" + tx.getNormalizedDescription(), 1, Integer::sum);
-                }
+                available.computeIfAbsent(dayAmountKey(tx.getDate(), tx.getAmount()), k -> new ArrayList<>())
+                        .add(tx);
             }
         }
 
         /** Casamento forte: mesmo dia, mesmo valor e mesma descrição normalizada. */
-        boolean consumeExact(OffsetDateTime date, java.math.BigDecimal amount, String normalizedDescription) {
-            String base = dayAmountKey(date, amount);
-            String exactKey = base + "|" + normalizedDescription;
-            Integer exactCount = exact.get(exactKey);
-            if (exactCount == null || exactCount <= 0) return false;
-            exact.put(exactKey, exactCount - 1);
-            decrementBase(base);
+        boolean consumeExact(OffsetDateTime date, java.math.BigDecimal amount, String normalizedDescription,
+                             UUID accountId) {
+            return take(date, amount, accountId, tx -> tx.getNormalizedDescription() != null
+                    && !tx.getNormalizedDescription().isBlank()
+                    && tx.getNormalizedDescription().equals(normalizedDescription));
+        }
+
+        /**
+         * Rede: o mesmo lançamento que dois formatos descrevem de jeitos
+         * diferentes. Contas conhecidas e diferentes são compras diferentes;
+         * sem conta em um dos lados, dia e valor continuam bastando.
+         */
+        boolean consumeAny(OffsetDateTime date, java.math.BigDecimal amount, UUID accountId) {
+            return take(date, amount, accountId, tx -> accountId == null
+                    || tx.getAccountId() == null
+                    || accountId.equals(tx.getAccountId()));
+        }
+
+        /** Tira do ledger a própria linha, já reconhecida pelo id externo. */
+        void consume(BankTransaction known) {
+            List<BankTransaction> rows = available.get(dayAmountKey(known.getDate(), known.getAmount()));
+            if (rows != null) rows.removeIf(tx -> tx == known);
+        }
+
+        /** Usa a linha da mesma conta; na falta dela, a sem conta; por último, outra aceita. */
+        private boolean take(OffsetDateTime date, java.math.BigDecimal amount, UUID accountId,
+                             java.util.function.Predicate<BankTransaction> accepted) {
+            List<BankTransaction> rows = available.getOrDefault(dayAmountKey(date, amount), List.of());
+            int chosen = -1;
+            int chosenRank = Integer.MAX_VALUE;
+            for (int i = 0; i < rows.size() && chosenRank > 0; i++) {
+                BankTransaction tx = rows.get(i);
+                if (!accepted.test(tx)) continue;
+                int rank = java.util.Objects.equals(accountId, tx.getAccountId()) ? 0
+                        : tx.getAccountId() == null ? 1 : 2;
+                if (rank < chosenRank) {
+                    chosen = i;
+                    chosenRank = rank;
+                }
+            }
+            if (chosen < 0) return false;
+            rows.remove(chosen);
             return true;
-        }
-
-        /** Rede: o mesmo lançamento que dois formatos descrevem de jeitos diferentes. */
-        boolean consumeAny(OffsetDateTime date, java.math.BigDecimal amount) {
-            String base = dayAmountKey(date, amount);
-            Integer baseCount = byDayAmount.get(base);
-            if (baseCount == null || baseCount <= 0) return false;
-            byDayAmount.put(base, baseCount - 1);
-            return true;
-        }
-
-        void consume(OffsetDateTime date, java.math.BigDecimal amount, String normalizedDescription) {
-            if (!consumeExact(date, amount, normalizedDescription)) consumeAny(date, amount);
-        }
-
-        private void decrementBase(String base) {
-            Integer baseCount = byDayAmount.get(base);
-            if (baseCount != null && baseCount > 0) byDayAmount.put(base, baseCount - 1);
         }
 
         private static String dayAmountKey(OffsetDateTime date, java.math.BigDecimal amount) {

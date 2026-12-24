@@ -31,7 +31,7 @@ class BankStatementLedgerAliasTest {
         BankStatementService.ReconciliationLedger ledger =
                 new BankStatementService.ReconciliationLedger(List.of(renamedTransaction()));
 
-        assertThat(ledger.consumeExact(DAY, AMOUNT, "fitmax")).isTrue();
+        assertThat(ledger.consumeExact(DAY, AMOUNT, "fitmax", null)).isTrue();
     }
 
     @Test
@@ -39,10 +39,10 @@ class BankStatementLedgerAliasTest {
         BankStatementService.ReconciliationLedger ledger =
                 new BankStatementService.ReconciliationLedger(List.of(renamedTransaction()));
 
-        assertThat(ledger.consumeExact(DAY, AMOUNT, "academia")).isFalse();
+        assertThat(ledger.consumeExact(DAY, AMOUNT, "academia", null)).isFalse();
         // a rede de dia+valor continua valendo (é o casamento entre formatos),
         // mas o crédito exato nunca foi consumido pelo apelido
-        assertThat(ledger.consumeAny(DAY, AMOUNT)).isTrue();
+        assertThat(ledger.consumeAny(DAY, AMOUNT, null)).isTrue();
     }
 
     private BankTransaction renamedTransaction() {
