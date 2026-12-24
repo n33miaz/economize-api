@@ -13,6 +13,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -1146,6 +1148,37 @@ class PluggySyncServiceTest {
         assertThat(sync.skippedConnections()).isEmpty();
         assertThat(importedBatch()).extracting(ParsedTransaction::getExternalId)
                 .containsExactly("PLUGGY-t-acc-adiado");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"LOGIN_ERROR", "WAITING_USER_INPUT", "login_error"})
+    @DisplayName("login recusado ou à espera da pessoa: não pede coleta, em dia nenhum, e segue lendo o último retrato")
+    void refusedLoginIsReadWithoutRequestingUpdate(String status) {
+        PluggyItem recusado = item("item-login", "Banco Login");
+        PluggyItem saudavel = item("item-ok", "Banco Ok");
+        stubAuth(List.of(recusado, saudavel));
+        String doisDiasAtras = OffsetDateTime.now().minusDays(2).toString();
+        when(pluggyClient.item("api-key", "item-login")).thenReturn(Map.of(
+                "status", status, "lastUpdatedAt", doisDiasAtras));
+        when(pluggyClient.item("api-key", "item-ok")).thenReturn(Map.of(
+                "status", "UPDATED", "lastUpdatedAt", doisDiasAtras));
+        lenient().when(pluggyClient.requestUpdate(anyString(), anyString())).thenReturn(Map.of(
+                "status", "UPDATING", "lastUpdatedAt", doisDiasAtras));
+        stubBankAccount("item-login", "acc-login");
+        stubBankAccount("item-ok", "acc-ok");
+        stubImport();
+
+        PluggySyncService.SyncResult sync = service.sync(EMAIL, 90, true);
+        // no dia seguinte o espaçamento de 6 horas já não segura nada
+        recusado.setUpdateRequestedAt(OffsetDateTime.now().minusHours(24));
+        service.sync(EMAIL, 90, true);
+
+        verify(pluggyClient, never()).requestUpdate("api-key", "item-login");
+        // a conexão boa do mesmo usuário continua recebendo o pedido
+        verify(pluggyClient).requestUpdate("api-key", "item-ok");
+        assertThat(recusado.getStatus()).isEqualTo(status);
+        assertThat(sync.itemsSynced()).isEqualTo(2);
+        assertThat(sync.skippedConnections()).isEmpty();
     }
 
     @Test

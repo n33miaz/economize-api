@@ -735,6 +735,11 @@ public class PluggySyncService {
                 // nao deve disparar novos PATCHes enquanto a pessoa nao agir.
                 if ("NEEDS_USER_ACTION".equalsIgnoreCase(item.getStatus())) continue;
 
+                // Login recusado ou à espera de um dado da pessoa: o PATCH sem
+                // corpo reusa a credencial guardada, então pedir de novo não
+                // traz nada até ela agir. O último retrato segue sendo lido.
+                if (esperaAPessoa(item)) continue;
+
                 boolean velho = item.horasDesdeAColeta().orElse(Long.MAX_VALUE) >= HORAS_ATE_PEDIR_COLETA;
                 boolean pedidoRecente = item.getUpdateRequestedAt() != null
                         && Duration.between(item.getUpdateRequestedAt(), agora).toHours() < HORAS_ENTRE_PEDIDOS;
@@ -768,6 +773,12 @@ public class PluggySyncService {
                         e.getClass().getSimpleName());
             }
         }
+    }
+
+    /** Estados do proprio Pluggy em que so um dado novo da pessoa destrava a coleta. */
+    private static boolean esperaAPessoa(PluggyItem item) {
+        return "LOGIN_ERROR".equalsIgnoreCase(item.getStatus())
+                || "WAITING_USER_INPUT".equalsIgnoreCase(item.getStatus());
     }
 
     /** A coleta precisa ser posterior ao PATCH recusado, nao apenas existir. */

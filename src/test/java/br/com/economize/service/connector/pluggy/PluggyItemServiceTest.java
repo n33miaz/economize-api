@@ -334,6 +334,31 @@ class PluggyItemServiceTest {
     }
 
     @Test
+    @DisplayName("dono do env com item pendente é devolvido para a sincronização automática")
+    void envOwnerWithPendingItemsIsReturned() {
+        ReflectionTestUtils.setField(service, "itemIdsRaw", "env-1, env-2");
+        ReflectionTestUtils.setField(service, "ownerEmail", " " + EMAIL + " ");
+        when(pluggyItemRepository.existsByItemId("env-1")).thenReturn(true);
+        when(pluggyItemRepository.existsByItemId("env-2")).thenReturn(false);
+        when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user));
+
+        assertThat(service.envOwnerWithPendingItems()).contains(user);
+    }
+
+    @Test
+    @DisplayName("sem item pendente, ou sem dono declarado, ninguém é acrescentado")
+    void envOwnerWithoutPendingItemsIsNotReturned() {
+        assertThat(service.envOwnerWithPendingItems()).isEmpty();
+
+        ReflectionTestUtils.setField(service, "itemIdsRaw", "env-1");
+        ReflectionTestUtils.setField(service, "ownerEmail", EMAIL);
+        when(pluggyItemRepository.existsByItemId("env-1")).thenReturn(true);
+
+        assertThat(service.envOwnerWithPendingItems()).isEmpty();
+        verify(userRepository, never()).findByEmail(any());
+    }
+
+    @Test
     @DisplayName("listagem devolve as conexões do usuário sem nenhum segredo")
     void listShouldReturnUserItems() {
         when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user));

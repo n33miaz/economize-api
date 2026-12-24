@@ -9,6 +9,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -62,14 +63,17 @@ public class PluggyAutoSyncScheduler {
 
     private final PluggySyncService syncService;
     private final PluggyItemRepository pluggyItemRepository;
+    private final PluggyItemService pluggyItemService;
     private final boolean enabled;
     private final int days;
 
     public PluggyAutoSyncScheduler(PluggySyncService syncService, PluggyItemRepository pluggyItemRepository,
+                                   PluggyItemService pluggyItemService,
                                    @Value("${economize.pluggy.auto-sync.enabled:true}") boolean enabled,
                                    @Value("${economize.pluggy.auto-sync.days:" + JANELA_PADRAO_DIAS + "}") int days) {
         this.syncService = syncService;
         this.pluggyItemRepository = pluggyItemRepository;
+        this.pluggyItemService = pluggyItemService;
         this.enabled = enabled;
         this.days = days;
     }
@@ -108,7 +112,7 @@ public class PluggyAutoSyncScheduler {
             log.info("Sincronização automática desligada (economize.pluggy.auto-sync.enabled=false).");
             return new Summary(0, 0, 0, 0);
         }
-        List<User> users = pluggyItemRepository.findUsersWithReadableItems();
+        List<User> users = usuariosDaRodada();
         log.info("Sincronização automática ({}): {} usuário(s) com conexão ativa, janela de {} dias.",
                 pedirColeta ? "com pedido de coleta" : "só leitura", users.size(), days);
         int ok = 0;
@@ -138,6 +142,18 @@ public class PluggyAutoSyncScheduler {
         log.info("Sincronização automática concluída: {} ok, {} em andamento, {} com falha, de {}.",
                 ok, busy, failed, users.size());
         return summary;
+    }
+
+    /**
+     * Quem tem conexão legível na tabela, mais o dono declarado no ambiente
+     * enquanto houver item dele ainda não migrado (a sync é que migra).
+     */
+    private List<User> usuariosDaRodada() {
+        List<User> users = new ArrayList<>(pluggyItemRepository.findUsersWithReadableItems());
+        pluggyItemService.envOwnerWithPendingItems()
+                .filter(dono -> users.stream().noneMatch(u -> u.getId().equals(dono.getId())))
+                .ifPresent(users::add);
+        return users;
     }
 
     private static String idCurto(User user) {

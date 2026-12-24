@@ -15,6 +15,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -34,9 +35,11 @@ class PluggyAutoSyncSchedulerTest {
     private PluggySyncService syncService;
     @Mock
     private PluggyItemRepository pluggyItemRepository;
+    @Mock
+    private PluggyItemService pluggyItemService;
 
     private PluggyAutoSyncScheduler scheduler(boolean enabled) {
-        return new PluggyAutoSyncScheduler(syncService, pluggyItemRepository, enabled, 90);
+        return new PluggyAutoSyncScheduler(syncService, pluggyItemRepository, pluggyItemService, enabled, 90);
     }
 
     private static User user(String email) {
@@ -74,6 +77,30 @@ class PluggyAutoSyncSchedulerTest {
 
         verifyNoInteractions(syncService);
         assertEquals(new PluggyAutoSyncScheduler.Summary(0, 0, 0, 0), s);
+    }
+
+    @Test
+    @DisplayName("dono com conexao so no ambiente entra na rodada, mesmo sem linha na tabela")
+    void donoComItemSoNoAmbienteEntra() {
+        User dono = user("dono@x.com");
+        when(pluggyItemRepository.findUsersWithReadableItems()).thenReturn(List.of());
+        when(pluggyItemService.envOwnerWithPendingItems()).thenReturn(Optional.of(dono));
+        when(syncService.sync("dono@x.com", 90, true)).thenReturn(ok(1));
+
+        assertEquals(new PluggyAutoSyncScheduler.Summary(1, 1, 0, 0), scheduler(true).runOnce());
+    }
+
+    @Test
+    @DisplayName("dono que ja esta na tabela nao e sincronizado duas vezes")
+    void donoJaListadoNaoRepete() {
+        User dono = user("dono@x.com");
+        User mesmoDono = User.builder().id(dono.getId()).email("dono@x.com").name("x").password("x").build();
+        when(pluggyItemRepository.findUsersWithReadableItems()).thenReturn(List.of(dono));
+        when(pluggyItemService.envOwnerWithPendingItems()).thenReturn(Optional.of(mesmoDono));
+        when(syncService.sync("dono@x.com", 90, true)).thenReturn(ok(1));
+
+        assertEquals(new PluggyAutoSyncScheduler.Summary(1, 1, 0, 0), scheduler(true).runOnce());
+        verify(syncService).sync("dono@x.com", 90, true);
     }
 
     @Test
