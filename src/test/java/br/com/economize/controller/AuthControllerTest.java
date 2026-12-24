@@ -1,8 +1,9 @@
 package br.com.economize.controller;
 
 import br.com.economize.model.User;
+import java.util.Arrays;
 import java.util.Map;
-import java.util.Optional;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 import static org.hamcrest.Matchers.containsString;
@@ -19,17 +20,23 @@ import br.com.economize.service.TrustedDeviceService;
 import br.com.economize.service.PasswordService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.reactive.WebFluxTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.MediaType;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.reactive.server.WebTestClient;
 
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 @WebFluxTest(AuthController.class)
@@ -38,6 +45,14 @@ class AuthControllerTest {
 
     @Autowired
     private WebTestClient webTestClient;
+
+    @Autowired
+    private JwtUtil jwtUtil;
+
+    // Espião sobre o encoder de verdade: o que se prova no login é QUANTAS
+    // comparações ele faz, e não quanto tempo cada uma leva
+    @MockitoSpyBean
+    private PasswordEncoder passwordEncoder;
 
     @MockitoBean
     private UserRepository userRepository;
@@ -192,8 +207,7 @@ class AuthControllerTest {
     @Test
     @DisplayName("POST /register - E-mail já cadastrado continua 409")
     void registerShouldAnswer409OnlyForDuplicateEmail() {
-        when(userRepository.findByEmail("ana@economize.dev"))
-                .thenReturn(Optional.of(User.builder().email("ana@economize.dev").build()));
+        accounts(User.builder().email("ana@economize.dev").build());
 
         registrar("Ana", "ana@economize.dev", "SenhaForte123")
                 .expectStatus().isEqualTo(409);
@@ -225,5 +239,97 @@ class AuthControllerTest {
                 .jsonPath("$.detail").value(containsString("longa demais"));
 
         verify(passwordService, never()).resetPassword(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("POST /register - E-mail novo é gravado em minúsculas e sem espaços")
+    void registerShouldStoreEmailInLowercase() {
+        accounts();
+
+        registrar("Ana", "Ana@Economize.DEV", "SenhaForte123")
+                .expectStatus().isOk();
+
+        ArgumentCaptor<User> saved = ArgumentCaptor.forClass(User.class);
+        verify(userRepository).save(saved.capture());
+        assertThat(saved.getValue().getEmail()).isEqualTo("ana@economize.dev");
+    }
+
+    @Test
+    @DisplayName("POST /register - E-mail que só difere em maiúsculas de uma conta existente é 409")
+    void registerShouldRejectEmailThatDiffersOnlyInCase() {
+        accounts(User.builder().email("Ana@economize.dev").build());
+
+        registrar("Ana", "ana@economize.dev", "SenhaForte123")
+                .expectStatus().isEqualTo(409);
+
+        verify(userRepository, never()).save(any());
+    }
+
+    // --------------------------------------------------------------- login
+
+    /** O repositório com estas contas: a busca exata, a sem caixa e a regra do login de verdade. */
+    private void accounts(User... stored) {
+        when(userRepository.findByEmail(anyString())).thenAnswer(call -> Arrays.stream(stored)
+                .filter(u -> u.getEmail().equals(call.getArgument(0))).findFirst());
+        when(userRepository.findAllBySimilarEmail(anyString())).thenAnswer(call -> Arrays.stream(stored)
+                .filter(u -> u.getEmail().strip().equalsIgnoreCase(call.getArgument(0))).toList());
+        when(userRepository.findForSignIn(any())).thenCallRealMethod();
+    }
+
+    private static User account(String name, String email, String password) {
+        return User.builder().name(name).email(email)
+                .password(new BCryptPasswordEncoder(4).encode(password)).build();
+    }
+
+    private WebTestClient.ResponseSpec login(String email, String password) {
+        return webTestClient.post()
+                .uri("/api/v1/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("email", email, "password", password))
+                .exchange();
+    }
+
+    /** O e-mail que o token da resposta carrega. */
+    private String signedInAs(String email, String password) {
+        Map<String, String> body = login(email, password)
+                .expectStatus().isOk()
+                .expectBody(new ParameterizedTypeReference<Map<String, String>>() { })
+                .returnResult().getResponseBody();
+        return jwtUtil.extractEmail(body.get("token"));
+    }
+
+    @Test
+    @DisplayName("POST /login - E-mail desconhecido faz a mesma comparação de senha, com hash de mesmo custo")
+    void loginComparesThePasswordForAnUnknownEmail() {
+        accounts();
+
+        login("ninguem@economize.dev", "SenhaForte123").expectStatus().isUnauthorized();
+
+        ArgumentCaptor<String> hash = ArgumentCaptor.forClass(String.class);
+        verify(passwordEncoder, times(1)).matches(any(), hash.capture());
+        // "$2a$10$": versão e custo iguais aos de uma senha gravada hoje
+        assertThat(hash.getValue()).hasSize(60)
+                .startsWith(new BCryptPasswordEncoder().encode("outra").substring(0, 7));
+    }
+
+    @Test
+    @DisplayName("POST /login - Maiúsculas diferentes entram, e o token leva o e-mail gravado")
+    void loginIgnoresCaseAndTheTokenCarriesTheStoredEmail() {
+        accounts(account("Ana", "Ana@economize.dev", "senha-da-ana"));
+
+        assertThat(signedInAs("aNA@Economize.dev", "senha-da-ana")).isEqualTo("Ana@economize.dev");
+    }
+
+    @Test
+    @DisplayName("POST /login - Contas que só diferem em maiúsculas entram cada uma com a sua")
+    void loginKeepsAccountsThatDifferOnlyInCaseApart() {
+        accounts(account("Ana Um", "Ana@economize.dev", "senha-um"),
+                account("Ana Dois", "ana@economize.dev", "senha-dois"));
+
+        assertThat(signedInAs("Ana@economize.dev", "senha-um")).isEqualTo("Ana@economize.dev");
+        assertThat(signedInAs("ana@economize.dev", "senha-dois")).isEqualTo("ana@economize.dev");
+        login("ana@economize.dev", "senha-um").expectStatus().isUnauthorized();
+        // sem correspondência exata e com duas candidatas, não se escolhe por ninguém
+        login("ANA@economize.dev", "senha-um").expectStatus().isUnauthorized();
     }
 }

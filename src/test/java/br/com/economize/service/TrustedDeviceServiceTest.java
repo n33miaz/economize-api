@@ -172,6 +172,43 @@ class TrustedDeviceServiceTest {
     }
 
     @Test
+    @DisplayName("o nome do aparelho é guardado numa linha só, sem caractere de controle")
+    void theLabelIsStoredWithoutControlCharacters() {
+        String token = service.remember(ana, "\tiPhone\r\nda\u001B Ana\u0085\u2028", "200.1.2.3");
+        entityManager.flush();
+
+        assertThat(deviceRepository.findAll()).singleElement()
+                .extracting(d -> d.getLabel()).isEqualTo("iPhone da  Ana");
+        service.isTrusted(ana, hint(token, "191.9.9.9"));
+        verify(emailSender).sendSecurityAlert(org.mockito.ArgumentMatchers.eq("ana@example.com"),
+                org.mockito.ArgumentMatchers.contains("(iPhone da  Ana)"));
+    }
+
+    @Test
+    @DisplayName("o aviso sai numa linha só também para nome guardado antes da limpeza")
+    void theAlertStaysOnOneLineForAnOlderLabel() {
+        String token = service.remember(ana, "iPhone", "200.1.2.3");
+        var device = deviceRepository.findAll().get(0);
+        device.setLabel("iPhone\nda Ana");
+        deviceRepository.saveAndFlush(device);
+
+        service.isTrusted(ana, hint(token, "191.9.9.9"));
+
+        verify(emailSender).sendSecurityAlert(org.mockito.ArgumentMatchers.eq("ana@example.com"),
+                org.mockito.ArgumentMatchers.contains("(iPhone da Ana)"));
+    }
+
+    @Test
+    @DisplayName("nome só com caracteres de controle é o mesmo que sem nome")
+    void aLabelOfControlCharactersIsNoLabel() {
+        service.remember(ana, "\u0000\u0007\n", null);
+        entityManager.flush();
+
+        assertThat(deviceRepository.findAll()).singleElement()
+                .extracting(d -> d.getLabel()).isNull();
+    }
+
+    @Test
     @DisplayName("a listagem mostra os aparelhos e nenhum segredo")
     void theListingCarriesNoSecret() {
         service.remember(ana, "iPhone da Ana", null);

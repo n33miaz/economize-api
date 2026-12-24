@@ -27,7 +27,9 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
+import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/v1/auth")
@@ -42,6 +44,10 @@ public class AuthController {
     private final MfaService mfaService;
     private final TrustedDeviceService deviceService;
     private final SessionVersionService sessionVersions;
+    // Hash de uma senha que ninguém tem, feito pelo mesmo encoder (e, portanto,
+    // com o mesmo custo) das senhas gravadas: é com ele que o login compara
+    // quando não há conta
+    private final String unknownAccountHash;
 
     public AuthController(UserRepository userRepository, PasswordEncoder passwordEncoder, JwtUtil jwtUtil,
                           PasswordService passwordService, MfaService mfaService,
@@ -53,6 +59,7 @@ public class AuthController {
         this.mfaService = mfaService;
         this.deviceService = deviceService;
         this.sessionVersions = sessionVersions;
+        this.unknownAccountHash = passwordEncoder.encode(UUID.randomUUID().toString());
     }
 
     @Operation(summary = "Criar conta",
@@ -62,13 +69,17 @@ public class AuthController {
     @PostMapping("/register")
     public Mono<ResponseEntity<AuthResponse>> register(@Valid @RequestBody RegisterRequest request) {
         return Mono.fromCallable(() -> {
-            if (userRepository.findByEmail(request.getEmail()).isPresent()) {
+            // Conta nova nasce em minúsculas; a conferência ignora a caixa e
+            // os espaços em volta por causa das contas antigas, gravadas como
+            // foram digitadas
+            String email = request.getEmail().strip().toLowerCase(Locale.ROOT);
+            if (!userRepository.findAllBySimilarEmail(email).isEmpty()) {
                 throw new ResourceConflictException("Email já cadastrado");
             }
 
             User user = User.builder()
                     .name(request.getName())
-                    .email(request.getEmail())
+                    .email(email)
                     .password(passwordEncoder.encode(request.getPassword()))
                     .build();
 
@@ -95,10 +106,12 @@ public class AuthController {
     public Mono<ResponseEntity<AuthResponse>> login(@Valid @RequestBody AuthRequest request,
                                                     ServerWebExchange exchange) {
         return Mono.fromCallable(() -> {
-            User user = userRepository.findByEmail(request.getEmail())
-                    .orElseThrow(() -> new IllegalArgumentException("Credenciais inválidas"));
+            User user = userRepository.findForSignIn(request.getEmail()).orElse(null);
 
-            if (!passwordEncoder.matches(request.getPassword(), user.getPassword())) {
+            // A comparação roda com ou sem conta: o trabalho é o mesmo nos dois casos
+            boolean passwordMatches = passwordEncoder.matches(request.getPassword(),
+                    user == null ? unknownAccountHash : user.getPassword());
+            if (user == null || !passwordMatches) {
                 throw new IllegalArgumentException("Credenciais inválidas");
             }
 

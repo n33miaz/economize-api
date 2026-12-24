@@ -6,11 +6,17 @@ import br.com.economize.repository.PasswordResetTokenRepository;
 import br.com.economize.repository.UserRepository;
 import br.com.economize.security.SessionVersionService;
 import br.com.economize.service.mail.EmailSender;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Ticker;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -20,6 +26,7 @@ import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.UUID;
 
 @Slf4j
 @Service
@@ -38,29 +45,56 @@ public class PasswordService {
     private final SessionVersionService sessionVersions;
     private final SecureRandom secureRandom = new SecureRandom();
     private final String resetUrlBase;
+    // Contas que receberam a mensagem de recuperação há menos de um intervalo.
+    // Em memória, por instância: reiniciar a API só libera um envio a mais.
+    // O valor identifica o pedido, para cada um só devolver o próprio intervalo
+    private final Cache<UUID, Object> recentResets;
 
+    @Autowired
     public PasswordService(UserRepository userRepository,
                            PasswordResetTokenRepository tokenRepository,
                            PasswordEncoder passwordEncoder,
                            EmailSender emailSender,
                            SessionVersionService sessionVersions,
-                           @Value("${economize.app.reset-url-base:https://economize-web.onrender.com/reset-password}") String resetUrlBase) {
+                           @Value("${economize.app.reset-url-base:https://economize-web.onrender.com/reset-password}") String resetUrlBase,
+                           @Value("${economize.app.reset-email-interval:2m}") Duration resetEmailInterval) {
+        this(userRepository, tokenRepository, passwordEncoder, emailSender, sessionVersions, resetUrlBase,
+                resetEmailInterval, Ticker.systemTicker());
+    }
+
+    /** Com o relógio na mão, para o teste não precisar esperar o intervalo. */
+    PasswordService(UserRepository userRepository,
+                    PasswordResetTokenRepository tokenRepository,
+                    PasswordEncoder passwordEncoder,
+                    EmailSender emailSender,
+                    SessionVersionService sessionVersions,
+                    String resetUrlBase,
+                    Duration resetEmailInterval,
+                    Ticker ticker) {
         this.userRepository = userRepository;
         this.tokenRepository = tokenRepository;
         this.passwordEncoder = passwordEncoder;
         this.emailSender = emailSender;
         this.sessionVersions = sessionVersions;
         this.resetUrlBase = resetUrlBase;
+        this.recentResets = Caffeine.newBuilder()
+                .expireAfterWrite(resetEmailInterval)
+                .ticker(ticker)
+                .build();
     }
 
     /**
      * Gera e envia o token de recuperação quando o e-mail existe. Nunca lança
      * erro nem devolve nada distinguível para e-mail inexistente: a resposta
      * ao cliente é sempre neutra (anti-enumeração de contas).
+     *
+     * <p>No máximo uma mensagem por conta a cada
+     * {@code economize.app.reset-email-interval}: dentro dele o pedido não faz
+     * nada, e o link já enviado continua valendo.
      */
     @Transactional
     public void forgotPassword(String email) {
-        userRepository.findByEmail(email).ifPresentOrElse(this::issueResetToken,
+        userRepository.findForSignIn(email).ifPresentOrElse(this::issueResetTokenOncePerInterval,
                 // sem dado do usuário no log para não virar canal de enumeração
                 () -> log.info("Recuperação de senha solicitada para e-mail não cadastrado; resposta neutra"));
     }
@@ -122,7 +156,41 @@ public class PasswordService {
         return user;
     }
 
-    private void issueResetToken(User user) {
+    private void issueResetTokenOncePerInterval(User user) {
+        // putIfAbsent é atômico: de dois pedidos simultâneos, só um envia
+        Object request = new Object();
+        if (recentResets.asMap().putIfAbsent(user.getId(), request) != null) {
+            log.info("Recuperação de senha repetida dentro do intervalo para o usuário {}; nada enviado",
+                    user.getId());
+            return;
+        }
+        releaseIntervalUnlessCommitted(user.getId(), request);
+        boolean sent = false;
+        try {
+            sent = issueResetToken(user);
+        } finally {
+            // Mensagem que não saiu não gasta o intervalo de quem a pediu
+            if (!sent) recentResets.asMap().remove(user.getId(), request);
+        }
+    }
+
+    /**
+     * Sem commit, o token do link enviado não existe no banco: o intervalo volta
+     * para a pessoa poder pedir outro. Vale para o rollback e para o commit que
+     * falhou sem o Spring saber o desfecho.
+     */
+    private void releaseIntervalUnlessCommitted(UUID userId, Object request) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) return;
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status != STATUS_COMMITTED) recentResets.asMap().remove(userId, request);
+            }
+        });
+    }
+
+    /** @return se a mensagem saiu */
+    private boolean issueResetToken(User user) {
         // Purga oportunista: sem job agendado no projeto, é este o momento em que
         // tokens vencidos (usados inclusive, o TTL já passou) saem da tabela —
         // sem isso ela cresceria para sempre
@@ -140,10 +208,12 @@ public class PasswordService {
 
         try {
             emailSender.sendPasswordResetEmail(user.getEmail(), resetUrlBase + "?token=" + token);
+            return true;
         } catch (RuntimeException e) {
             // Falha no envio não pode virar 5xx só quando a conta existe:
             // isso reabriria o canal de enumeração que a resposta neutra fecha
             log.error("Falha ao enviar e-mail de recuperação de senha", e);
+            return false;
         }
     }
 

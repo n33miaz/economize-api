@@ -81,6 +81,7 @@ class AuthMfaLoginTest {
                 .password(new BCryptPasswordEncoder(4).encode("senha-da-ana"))
                 .build();
         when(userRepository.findByEmail("ana@example.com")).thenReturn(Optional.of(ana));
+        when(userRepository.findForSignIn("ana@example.com")).thenReturn(Optional.of(ana));
     }
 
     @Test
