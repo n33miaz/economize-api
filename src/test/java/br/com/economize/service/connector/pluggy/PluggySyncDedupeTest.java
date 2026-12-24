@@ -131,7 +131,8 @@ class PluggySyncDedupeTest {
         var cardBillService = mock(CardBillService.class);
         lenient().when(cardBillService.sync(any(), any(), any())).thenReturn(0);
         service = new PluggySyncService(pluggyClient, userRepository, pluggyItemRepository,
-                pluggyItemService, bankStatementService, accountService, cardBillService);
+                pluggyItemService, bankStatementService, accountService, cardBillService,
+                bankTransactionRepository);
 
         lenient().when(categorizationEngine.contextFor(user.getId())).thenReturn(context);
         // sem categoria resolvida: o que interessa aqui é a dedupe, não o motor
@@ -323,6 +324,94 @@ class PluggySyncDedupeTest {
         assertThat(captor.getValue()).extracting(BankTransaction::getTransactionId).containsExactly("PLUGGY-f2");
         assertThat(captor.getValue().get(0).getAmount()).isEqualByComparingTo("-55.00");
         assertThat(gravada.getAmount()).isEqualByComparingTo("-10.00");
+    }
+
+    @Test
+    @DisplayName("revínculo: compra gravada pelo valor antigo é reconhecida mesmo com id novo e fica como está")
+    void relinkedForeignPurchaseMatchesTheEarlierAmount() {
+        cardOnlySync(List.of(foreignPurchase("new")));
+        BankTransaction gravada = existing("PLUGGY-old", "LOJA EXEMPLO", "-10.00", LocalDate.of(2026, 8, 12));
+        storedWindow(gravada);
+
+        PluggySyncService.SyncResult sync = service.sync(EMAIL, 90);
+
+        assertThat(savedRows()).isEmpty();
+        assertThat(sync.result().reconciled()).isEqualTo(1);
+        assertThat(gravada.getAmount()).isEqualByComparingTo("-10.00");
+    }
+
+    @Test
+    @DisplayName("duas compras iguais no dia e uma só gravada pelo valor antigo: a segunda entra convertida")
+    void earlierAmountMatchesOnePurchaseEach() {
+        cardOnlySync(List.of(foreignPurchase("new-1"), foreignPurchase("new-2")));
+        storedWindow(existing("PLUGGY-old", "LOJA EXEMPLO", "-10.00", LocalDate.of(2026, 8, 12)));
+
+        PluggySyncService.SyncResult sync = service.sync(EMAIL, 90);
+
+        assertThat(sync.result().reconciled()).isEqualTo(1);
+        assertThat(savedRows()).singleElement()
+                .satisfies(tx -> assertThat(tx.getAmount()).isEqualByComparingTo("-55.00"));
+    }
+
+    @Test
+    @DisplayName("o valor novo tem preferência: a linha do valor antigo sobra para a outra compra igual")
+    void convertedAmountIsMatchedBeforeTheEarlierOne() {
+        cardOnlySync(List.of(foreignPurchase("new-1"), foreignPurchase("new-2")));
+        storedWindow(
+                existing("PLUGGY-old-1", "LOJA EXEMPLO", "-10.00", LocalDate.of(2026, 8, 12)),
+                existing("PLUGGY-old-2", "LOJA EXEMPLO", "-55.00", LocalDate.of(2026, 8, 12)));
+
+        PluggySyncService.SyncResult sync = service.sync(EMAIL, 90);
+
+        assertThat(savedRows()).isEmpty();
+        assertThat(sync.result().reconciled()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("o valor antigo só casa com a mesma descrição: outra compra do dia não é engolida")
+    void earlierAmountRequiresTheSameDescription() {
+        cardOnlySync(List.of(foreignPurchase("new")));
+        storedWindow(existing("OFX-1", "PADARIA NOVA", "-10.00", LocalDate.of(2026, 8, 12)));
+
+        service.sync(EMAIL, 90);
+
+        assertThat(savedRows()).singleElement()
+                .satisfies(tx -> assertThat(tx.getAmount()).isEqualByComparingTo("-55.00"));
+    }
+
+    @Test
+    @DisplayName("linha do valor antigo que outra compra do lote já reconhece não serve para a convertida")
+    void earlierAmountRowIsNotUsedTwice() {
+        cardOnlySync(List.of(foreignPurchase("new"),
+                Map.of("id", "nacional", "amount", "10.00", "date", "2026-08-12",
+                        "description", "LOJA EXEMPLO")));
+        storedWindow(existing("OFX-1", "LOJA EXEMPLO", "-10.00", LocalDate.of(2026, 8, 12)));
+
+        service.sync(EMAIL, 90);
+
+        assertThat(savedRows()).singleElement().satisfies(tx -> {
+            assertThat(tx.getTransactionId()).isEqualTo("PLUGGY-new");
+            assertThat(tx.getAmount()).isEqualByComparingTo("-55.00");
+        });
+    }
+
+    private static Map<String, Object> foreignPurchase(String id) {
+        return Map.of("id", id, "amount", "10.00", "amountInAccountCurrency", "55.00",
+                "currencyCode", "USD", "date", "2026-08-12", "description", "LOJA EXEMPLO");
+    }
+
+    private void storedWindow(BankTransaction... rows) {
+        when(bankTransactionRepository
+                .findAllByUserIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(
+                        eq(user.getId()), any(OffsetDateTime.class), any(OffsetDateTime.class)))
+                .thenReturn(List.of(rows));
+    }
+
+    private List<BankTransaction> savedRows() {
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<BankTransaction>> captor = ArgumentCaptor.forClass(List.class);
+        verify(importWriter).write(any(StatementUpload.class), captor.capture(), anyCollection());
+        return captor.getValue();
     }
 
     /** Sync com um cartão só, trazendo um pagamento de fatura de R$ 500. */

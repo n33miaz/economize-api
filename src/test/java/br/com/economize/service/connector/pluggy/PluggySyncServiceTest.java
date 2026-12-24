@@ -65,6 +65,9 @@ class PluggySyncServiceTest {
     @Mock
     private ConnectorAccountService accountService;
 
+    @Mock
+    private br.com.economize.repository.BankTransactionRepository bankTransactionRepository;
+
     @InjectMocks
     private PluggySyncService service;
 
@@ -1358,6 +1361,22 @@ class PluggySyncServiceTest {
         assertThat(avisos.get(0)).contains("2 lançamento(s)")
                 .doesNotContain("12.34", "23.45", "LOJA EXEMPLO", "acc-card",
                         ACCOUNT_IDS.get("acc-card").toString());
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    @DisplayName("valor convertido ilegível: vale o amount, entra no aviso e não derruba a sincronização")
+    void unreadableConvertedValueFallsBackToAmount(CapturedOutput output) {
+        stubCardAndBank(List.of(foreign("c1", "10.00", "n/a", "LOJA EXEMPLO"),
+                foreign("c2", "10.00", "55.00", "LOJA EXEMPLO")), List.of());
+
+        List<ParsedTransaction> parsed = syncAndCapture();
+
+        assertThat(byId(parsed, "PLUGGY-c1").getAmount()).isEqualByComparingTo("-10.00");
+        assertThat(byId(parsed, "PLUGGY-c2").getAmount()).isEqualByComparingTo("-55.00");
+        List<String> avisos = output.getAll().lines().filter(l -> l.contains("sem valor convertido")).toList();
+        assertThat(avisos).hasSize(1);
+        assertThat(avisos.get(0)).contains("1 lançamento(s)").doesNotContain("n/a", "LOJA EXEMPLO");
     }
 
     @Test
