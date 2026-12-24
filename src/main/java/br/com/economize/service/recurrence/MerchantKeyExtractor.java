@@ -185,11 +185,11 @@ public final class MerchantKeyExtractor {
      * se repete no histórico é o SOBRENOME comum: medido no extrato real de dois
      * anos (EC-111), "silva" juntou 26 pessoas diferentes numa série de 33
      * lançamentos, "santos" 20 pessoas em 50, e o mesmo com oliveira, costa, lima,
-     * araujo, barbosa, pereira — série nenhuma dessas existe. O nome que o banco
+     * barbosa, pereira — série nenhuma dessas existe. O nome que o banco
      * imprime no PIX é o cadastral e quase não muda, então a identidade passa a
-     * ser primeiro nome + token dominante ("alice santos"): separa homônimos de
-     * sobrenome, sobrevive à abreviação do meio do nome ("mirian a d cormino" e
-     * "mirian aparecida damiao cormino" caem juntas) e casa o mesmo titular nos
+     * ser primeiro nome + token dominante ("alice anjos"): separa homônimos de
+     * sobrenome, sobrevive à abreviação do meio do nome ("regina a d valim" e
+     * "regina antonia dorneles valim" caem juntas) e casa o mesmo titular nos
      * dois bancos (o Nubank imprime o nome completo e o banco de destino, que é
      * stopword). Quando o dominante É o primeiro nome, o segundo mais persistente
      * completa a chave, senão duas "Maria" diferentes voltariam a colidir.
@@ -297,8 +297,8 @@ public final class MerchantKeyExtractor {
     // token de entidade.
     //
     // A cidade também é removida de onde mais aparecer: o OFX do Inter traz o
-    // estabelecimento duas vezes (MEMO truncado + NAME reformatado, "... JOAO
-    // VICTOR G BARUERI 1" + "Joao Victor G Barueri Bra"), e a cópia do meio
+    // estabelecimento duas vezes (MEMO truncado + NAME reformatado, "... CAIO
+    // RENAN G BARUERI 1" + "Caio Renan G Barueri Bra"), e a cópia do meio
     // escapava do corte terminal. Como a cidade está em quase toda compra do
     // bairro, era ela o token mais persistente do histórico: "barueri" virou a
     // chave de 23 compras em 16 estabelecimentos diferentes.

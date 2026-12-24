@@ -33,7 +33,7 @@ public final class CounterpartyMatcher {
 
     /**
      * Partículas que não identificam ninguém: exigir "de", "dos" e "da" no meio
-     * faria "Neemias Manso" (como o banco às vezes abrevia) deixar de casar.
+     * faria "Norberto Prates" (como o banco às vezes abrevia) deixar de casar.
      */
     private static final Set<String> PARTICLES = Set.of("de", "da", "do", "das", "dos", "e");
 
@@ -42,8 +42,8 @@ public final class CounterpartyMatcher {
 
     /**
      * Todos os tokens do nome têm de estar presentes, cada um como palavra
-     * inteira. Basta um faltar para não ser a pessoa: "Neemias Cormino Manso"
-     * não casa com "Neemias Cormino Souza".
+     * inteira. Basta um faltar para não ser a pessoa: "Norberto Valim Prates"
+     * não casa com "Norberto Valim Souza".
      */
     public static boolean carries(String normalized, List<String> tokens) {
         String padded = " " + normalized + " ";

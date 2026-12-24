@@ -25,7 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <table><caption>O que a varredura achou</caption>
  *   <tr><th>Termo</th><th>Dentro de</th><th>Veredito</th></tr>
- *   <tr><td>lca</td><td>Manoe<b>lca</b>rdoso</td><td>errado — Pix virava CDB</td></tr>
+ *   <tr><td>lca</td><td>Rafae<b>lca</b>mpos</td><td>errado — Pix virava CDB</td></tr>
  *   <tr><td>lci</td><td>A<b>lci</b>des</td><td>errado</td></tr>
  *   <tr><td>zara</td><td>Al<b>zara</b> Perfumaria</td><td>errado — perfumaria virava roupa</td></tr>
  *   <tr><td>posto</td><td>Im<b>posto</b> IR/IOF</td><td>errado, 20 linhas</td></tr>
@@ -100,15 +100,15 @@ class WholeWordAuditTest {
 
     /**
      * Nomes e razões sociais plausíveis num extrato brasileiro. Os cinco
-     * primeiros são <b>linhas reais</b> do extrato do dono; os demais são a
+     * primeiros seguem o <b>formato das linhas</b> do extrato; os demais são a
      * mesma armadilha aplicada a cada termo curto do vocabulário.
      */
     private static final List<String> CORPUS_DE_ARMADILHAS = List.of(
-            "Compra no débito Manoelcardoso Barueri Bra",
+            "Compra no débito Rafaelcampos Barueri Bra",
             "Pix enviado Alzara Perfumaria E Cosmeticos Unipessoal Ltda",
             "Imposto IR/IOF -  Tesouro direto",
-            "Compra no débito Joselice Do Nascimento Barueri Bra",
-            "Pix recebido Raphael Prezoutto Gasparotto",
+            "Compra no débito Joselice Do Amaral Barueri Bra",
+            "Pix recebido Murilo Bertozzo Gasparini",
             "Pix enviado Falcao Comercio de Alimentos",
             "Pix enviado Alcides Ferreira da Silva",
             "Compra no débito Acougue Alcatra Nobre",
@@ -190,7 +190,7 @@ class WholeWordAuditTest {
      */
     @ParameterizedTest(name = "{0} não é {1}")
     @CsvSource({
-            "'Compra no débito Manoelcardoso Barueri Bra', INVESTMENT_FIXED",
+            "'Compra no débito Rafaelcampos Barueri Bra', INVESTMENT_FIXED",
             "'Pix enviado Alzara Perfumaria E Cosmeticos', SHOPPING_CLOTHING",
             "'Pix enviado Alcides Ferreira da Silva', INVESTMENT_FIXED",
             "'Compra no débito Acougue Alcatra Nobre', INVESTMENT_FIXED",

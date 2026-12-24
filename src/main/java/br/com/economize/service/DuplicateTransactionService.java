@@ -197,7 +197,7 @@ public class DuplicateTransactionService {
      *
      * <p>Valor idêntico e um dia de diferença não bastam, e isso foi medido: no
      * extrato do dono, 03 e 04/06 têm <b>duas</b> saídas de R$ 416,78 do lado do
-     * arquivo — "Pagamento de fatura" e "Pix enviado - Neemias Cormino Manso",
+     * arquivo — "Pagamento de fatura" e "Pix enviado - Norberto Valim Prates",
      * que são as duas pernas do mesmo dinheiro, não a mesma linha. Rodando a
      * varredura de novo depois de marcar o par certo, a linha da conexão sobrava
      * e casava com a perna errada.
@@ -205,7 +205,7 @@ public class DuplicateTransactionService {
      * <p>O critério é <b>duas palavras de três letras ou mais em comum</b>. As
      * duas fontes escrevem o mesmo lançamento de jeitos diferentes ("Pix
      * enviado: Cp :54811417-PUSHINPAY" e "Pix enviado - Pushinpay"), mas sempre
-     * com o mesmo começo; e "pagamento de fatura" contra "pix enviado neemias"
+     * com o mesmo começo; e "pagamento de fatura" contra "pix enviado norberto"
      * não compartilha nada com três letras — "de" não conta, e é por isso que o
      * piso é de três.
      */

@@ -32,7 +32,7 @@ import java.util.UUID;
  *
  * <p><b>O sinal usado é o nome do próprio titular na descrição</b>, e é forte por
  * construção: o extrato escreve a contraparte do Pix, então "Pix recebido -
- * Neemias Cormino Manso" na conta do Neemias é ele pagando a si mesmo. Exige o
+ * Norberto Valim Prates" na conta do Norberto é ele pagando a si mesmo. Exige o
  * nome com <b>pelo menos dois tokens</b> (nome + sobrenome): um "Ana" solto
  * casaria com qualquer Ana do país.
  */

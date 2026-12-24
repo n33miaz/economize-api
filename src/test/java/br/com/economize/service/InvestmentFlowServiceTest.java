@@ -114,7 +114,7 @@ class InvestmentFlowServiceTest {
         // Linha real do extrato do dono. Um 'contém' marcaria uma compra na rua
         // como movimento de Tesouro Selic
         assertThat(InvestmentFlowService.ehMovimentoDeInvestimento(
-                "Compra no débito Joselice Do Nascimento Barueri       Bra"))
+                "Compra no débito Joselice Do Amaral Barueri       Bra"))
                 .isFalse();
         // e outras palavras que carregam um marcador no meio
         assertThat(InvestmentFlowService.ehMovimentoDeInvestimento("Pix enviado Ltda Comercio")).isFalse();
@@ -126,7 +126,7 @@ class InvestmentFlowServiceTest {
     @DisplayName("Gasto e renda de verdade não são tocados")
     void oQueEDinheiroDeVerdadeFica() {
         for (String descricao : List.of(
-                "Pix enviado Claudia Cristina P Santana",
+                "Pix enviado Fernanda Beatriz L Moreira",
                 "Compra no débito No Estabelecimento Padaria",
                 "Salário recebido - Portabilidade",
                 "Pagamento efetuado Fatura Cartao",
