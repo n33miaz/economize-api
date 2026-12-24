@@ -42,58 +42,108 @@ jobs:
   conferir:
     name: Deploy entrou e responde
     runs-on: ubuntu-latest
-    # Maior que a espera do script (20 min) de propósito: se o teto do JOB
-    # estourasse primeiro, o job seria CANCELADO e o passo da issue não rodaria
+    # Teto do JOB. Se ele estourasse primeiro, o job seria CANCELADO e o passo da
+    # issue não rodaria: ORCAMENTO_S tem de ficar abaixo dele, com sobra. É número
+    # literal porque o GitHub não aceita o contexto `env` neste campo
     timeout-minutes: 30
+    env:
+      # Tudo em segundos. Prazo de TODAS as consultas somadas: 25 min, o que
+      # deixa 5 dos 30 min do job para abrir a issue
+      ORCAMENTO_S: 1500
+      # Parte do orçamento que a espera pelo commit pode usar; o resto (5 min)
+      # é das conferências seguintes
+      ESPERA_S: 1200
+      ESPERA_PAUSA_S: 30
+      # Alto de propósito: instância dormindo leva mais de 2 min para acordar
+      ESPERA_CONSULTA_S: 240
+      # Cada tentativa das conferências, quantas repetições e a pausa entre elas
+      CONSULTA_S: 60
+      REPETICOES: 3
+      REPETICAO_PAUSA_S: 10
     steps:
+      - name: Iniciar o prazo
+        run: |
+          echo "PASSO=iniciar o prazo" >> "$GITHUB_ENV"
+          echo "PRAZO=$(( $(date +%s) + ORCAMENTO_S ))" >> "$GITHUB_ENV"
+          echo "FUNCOES=$RUNNER_TEMP/funcoes.sh" >> "$GITHUB_ENV"
+          echo "CORPO=$RUNNER_TEMP/corpo.json" >> "$GITHUB_ENV"
+          cat > "$RUNNER_TEMP/funcoes.sh" <<'FIM'
+          # Roda o comando e o derruba quando PRAZO chega. O --max-time do curl
+          # não basta: ele vale por tentativa, e não para a soma delas
+          no_prazo() {
+            local resta=$(( PRAZO - $(date +%s) )) rc=0
+            if [ "$resta" -gt 0 ]; then
+              timeout "$resta" "$@" || rc=$?
+            else
+              rc=124
+            fi
+            if [ "$rc" -eq 124 ]; then echo "o prazo das consultas acabou" >&2; fi
+            return "$rc"
+          }
+          # GET com repetição. O corpo vai para $CORPO, e não para a saída: a cada
+          # repetição o curl recomeça o arquivo, enquanto na saída o pedaço da
+          # tentativa que falhou ficaria grudado na resposta boa
+          consultar() {
+            no_prazo curl -sS -o "$CORPO" --max-time "$CONSULTA_S" --retry "$REPETICOES" \
+              --retry-delay "$REPETICAO_PAUSA_S" --retry-all-errors "$@"
+          }
+          FIM
+
       - name: Esperar o commit novo no /actuator/info
         run: |
           echo "PASSO=esperar o commit ${ESPERADO::7} no /actuator/info" >> "$GITHUB_ENV"
-          limite=$(( $(date +%s) + 20 * 60 ))
+          . "$FUNCOES"
+          limite=$(( $(date +%s) + ESPERA_S ))
+          if [ "$limite" -gt "$PRAZO" ]; then limite=$PRAZO; fi
           visto=""
           while [ "$(date +%s)" -lt "$limite" ]; do
-            # --max-time alto: instância dormindo leva mais de 2 min para acordar
-            visto=$(curl -sS --max-time 240 "$API/actuator/info?_=$GITHUB_RUN_ID" \
-              | jq -r '.deploy.commit // empty' 2>/dev/null || true)
+            visto=""
+            if PRAZO=$limite no_prazo curl -sS -o "$CORPO" --max-time "$ESPERA_CONSULTA_S" \
+              "$API/actuator/info?_=$GITHUB_RUN_ID"; then
+              visto=$(jq -r '.deploy.commit // empty' "$CORPO" 2>/dev/null || true)
+            fi
             if [ "$visto" = "$ESPERADO" ]; then
               echo "no ar: $visto"
               exit 0
             fi
             echo "ainda não: no ar '${visto:-?}', esperado '$ESPERADO'"
-            sleep 30
+            sleep "$ESPERA_PAUSA_S"
           done
-          echo "::error::Em 20 min o /actuator/info não mostrou $ESPERADO (último visto: '${visto:-nada}')"
+          echo "::error::Em $ESPERA_S s o /actuator/info não mostrou $ESPERADO (último visto: '${visto:-nada}')"
           exit 1
 
       - name: Saúde UP
         run: |
           echo "PASSO=GET /actuator/health = UP" >> "$GITHUB_ENV"
-          corpo=$(curl -sS --max-time 60 --retry 3 --retry-delay 10 --retry-all-errors "$API/actuator/health")
-          echo "$corpo"
-          [ "$(echo "$corpo" | jq -r '.status')" = "UP" ]
+          . "$FUNCOES"
+          consultar "$API/actuator/health"
+          cat "$CORPO"; echo
+          [ "$(jq -r '.status' "$CORPO")" = "UP" ]
 
       - name: Identidade da build
         run: |
           echo "PASSO=GET /actuator/info com build.time" >> "$GITHUB_ENV"
-          corpo=$(curl -sS --max-time 60 --retry 3 --retry-delay 10 --retry-all-errors "$API/actuator/info")
-          echo "$corpo"
-          echo "$corpo" | jq -e '.build.time and .build.version' > /dev/null
+          . "$FUNCOES"
+          consultar "$API/actuator/info"
+          cat "$CORPO"; echo
+          jq -e '.build.time and .build.version' "$CORPO" > /dev/null
 
       - name: Versão mínima do app responde
         run: |
           echo "PASSO=GET /api/v1/app/version = 200" >> "$GITHUB_ENV"
-          codigo=$(curl -sS -o /tmp/versao.json -w "%{http_code}" --max-time 60 \
-            --retry 3 --retry-delay 10 --retry-all-errors "$API/api/v1/app/version")
-          echo "HTTP $codigo"; cat /tmp/versao.json; echo
+          . "$FUNCOES"
+          codigo=$(consultar -w "%{http_code}" "$API/api/v1/app/version")
+          echo "HTTP $codigo"; cat "$CORPO"; echo
           [ "$codigo" = "200" ]
-          jq -e 'type == "object"' /tmp/versao.json > /dev/null
+          jq -e 'type == "object"' "$CORPO" > /dev/null
 
       - name: Rota autenticada sem token dá 401
         run: |
           echo "PASSO=GET /api/v1/users/me sem token = 401" >> "$GITHUB_ENV"
+          . "$FUNCOES"
           # Os cabeçalhos de versão existem para o filtro de versão mínima não
           # responder 426 antes da segurança: o que se quer ver é o 401 dela
-          codigo=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 60 \
+          codigo=$(no_prazo curl -sS -o /dev/null -w "%{http_code}" --max-time "$CONSULTA_S" \
             -H "X-App-Platform: web" -H "X-App-Version: 999.0.0" \
             "$API/api/v1/users/me")
           echo "HTTP $codigo"

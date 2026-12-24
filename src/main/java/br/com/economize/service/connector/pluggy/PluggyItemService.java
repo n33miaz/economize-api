@@ -35,6 +35,7 @@ public class PluggyItemService {
     private final UserRepository userRepository;
     private final PluggyItemRepository pluggyItemRepository;
     private final ConnectorAccountRepository accountRepository;
+    private final PluggyItemRevoker pluggyItemRevoker;
 
     // Legado da fase "itens globais por env" (antes do EC-106): enquanto as
     // variáveis existirem, elas funcionam como SEMENTE para a conta do dono
@@ -149,14 +150,7 @@ public class PluggyItemService {
         // NULL; fazer aqui explicitamente é o que torna o comportamento testável
         accountRepository.detachFromItem(user.getId(), item.getId());
         pluggyItemRepository.delete(item);
-        try {
-            String apiKey = pluggyClient.authenticate();
-            pluggyClient.deleteItem(apiKey, item.getItemId());
-        } catch (Exception e) {
-            // sem stack e sem corpo de resposta no log: pode carregar credencial
-            log.warn("Desvinculado localmente, mas o Pluggy não confirmou a remoção do item ({})",
-                    e.getClass().getSimpleName());
-        }
+        pluggyItemRevoker.revoke(List.of(item.getItemId()));
     }
 
     /**

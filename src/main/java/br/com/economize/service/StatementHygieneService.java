@@ -15,29 +15,29 @@ import java.util.UUID;
 /**
  * A faxina que roda depois de cada importação — e por que ela existe.
  *
- * <p>Em 07/09/2026 três correções foram aplicadas à mão no extrato do dono: as
- * transferências entre contas dele mesmo, as transferências entre ele e a
- * esposa e as 20 linhas que tinham entrado por duas fontes. A Casa saiu de
- * R$ 8.225,91 de receita em agosto para R$ 6.017,17, que é a renda real do
- * casal.
+ * <p>Um extrato importado traz linhas que não devem entrar nas somas: dinheiro
+ * que só trocou de conta do mesmo titular, transferência entre pessoas da mesma
+ * casa, a segunda cópia de uma linha vinda de duas fontes, a compra que foi
+ * estornada. Somadas como estão, elas inflam os totais. Este serviço encontra
+ * essas linhas e as marca, para que receita e despesa mostrem só o que entrou
+ * e saiu de fato.
  *
- * <p><b>Nenhuma dessas correções sobreviveria ao próximo arquivo importado.</b>
- * Elas foram chamadas uma vez, por endpoint; a importação seguinte traria
- * linhas novas sem marca nenhuma e os mesmos erros voltariam — a mesma
- * transferência contada duas vezes, a mesma linha em duplicidade. Este serviço
- * transforma aquelas três chamadas numa etapa fixa do caminho de entrada de
- * dados.
+ * <p><b>Uma correção avulsa não sobrevive ao próximo arquivo importado.</b> As
+ * linhas novas chegam sem marca nenhuma e os mesmos erros voltam — a mesma
+ * transferência contada duas vezes, a mesma linha em duplicidade. Por isso a
+ * faxina é uma etapa fixa do caminho de entrada de dados, e não uma chamada
+ * que alguém precisa lembrar de fazer.
  *
  * <p><b>A ordem importa</b>, e é esta:
  * <ol>
  *   <li>movimentação própria — marca o que é dinheiro do titular trocando de
  *       bolso;</li>
  *   <li>aplicação e resgate — a outra ponta do mesmo bolso, quando ela é um
- *       investimento do dono em vez de outra conta. Junto da etapa acima
- *       porque é a mesma pergunta e a mesma coluna; medido no extrato do
- *       dono: 350 linhas e R$ 39.216,06 de movimento que nunca existiu;</li>
- *   <li>transferência entre pessoas da casa — o que sobrou e circulou entre o
- *       casal;</li>
+ *       investimento do titular em vez de outra conta. Junto da etapa acima
+ *       porque é a mesma pergunta e a mesma coluna: sem a marca, guardar
+ *       dinheiro contaria como gasto e resgatar contaria como receita;</li>
+ *   <li>transferência entre pessoas da casa — o que sobrou e circulou entre
+ *       elas;</li>
  *   <li>duplicatas — o que entrou por duas portas. Depois das duas marcas
  *       acima, porque a varredura pula o que já está marcado como ignorado e
  *       não faz sentido parear linhas que já saíram das somas;</li>
@@ -57,8 +57,8 @@ import java.util.UUID;
  * <p><b>Duas entradas, e a diferença é quanto do extrato cada uma lê.</b>
  * {@link #runFor(String)} é a faxina pedida pelo usuário e varre o histórico
  * inteiro, como sempre. {@link #runFor(UUID, HygieneWindow)} é a de depois da
- * importação: entrou uma linha, e ler ~2.000 lançamentos seis vezes por causa
- * dela era o que este serviço fazia num plano de 512 MB. Na janela:
+ * importação: reler o histórico inteiro a cada etapa por causa de poucas linhas
+ * novas gasta memória que o servidor não tem de sobra. Na janela:
  *
  * <table><caption>O que cada etapa lê depois de uma importação</caption>
  *   <tr><td>movimentação própria</td><td>só os dias importados</td>

@@ -236,7 +236,7 @@ public class RuleBasedCategorizationService {
             new Rule("INCOME_FREELANCE", "INCOME", List.of("freela", "prestacao de servico", "prestação de serviço", "nota fiscal recebida")),
             // Investimentos
             // As siglas por palavra inteira: linhas reais do extrato do dono --
-            // "lca" mora dentro de "ManoeLCArdoso", "FaLCAo" e "ALCAtra";
+            // "lca" mora dentro de "RafaeLCAmpos", "FaLCAo" e "ALCAtra";
             // "lci" mora dentro de "ALCIdes"
             new Rule("INVESTMENT_FIXED", "INVESTMENT", 0, true, List.of("cdb", "rdb", "lci", "lca")),
             new Rule("INVESTMENT_FIXED", "INVESTMENT", List.of("tesouro", "poupanca", "poupança", "aplicacao", "aplicação", "renda fixa", "cofrinho", "porquinho", "caixinha")),
@@ -324,7 +324,7 @@ public class RuleBasedCategorizationService {
      * <p>A auditoria de 10/09/2026 varreu o vocabulário inteiro contra os
      * extratos reais do dono procurando termo que começasse <b>no meio</b> de
      * uma palavra. Achou seis casos, quatro deles errados de verdade —
-     * "lca" dentro de "ManoeLCArdoso", "lci" dentro de "ALCIdes", "zara"
+     * "lca" dentro de "RafaeLCAmpos", "lci" dentro de "ALCIdes", "zara"
      * dentro de "ALZARA Perfumaria" e "posto" dentro de "IMPOSTO". Os outros
      * dois estavam certos ("lanch" dentro de "HLALANCHONETE"), e é por isso
      * que a correção não foi tornar tudo palavra inteira.

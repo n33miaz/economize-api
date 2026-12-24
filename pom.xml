@@ -20,6 +20,13 @@
 		     de sempre: ela precisa de Docker e sobe um container. Quem quer
 		     rodá-la liga o perfil postgres-it, que zera esta exclusão. -->
 		<surefire.excludedGroups>postgres</surefire.excludedGroups>
+		<!-- Security patches that Spring Boot 3.5.16, the last free 3.5
+		     release, does not bring. Remove all four in the move to Boot 4,
+		     which manages newer versions. -->
+		<netty.version>4.1.139.Final</netty.version>
+		<jackson-bom.version>2.21.10</jackson-bom.version>
+		<postgresql.version>42.7.15</postgresql.version>
+		<rabbit-amqp-client.version>5.39.0</rabbit-amqp-client.version>
 	</properties>
 	<dependencyManagement>
 		<dependencies>
@@ -117,7 +124,7 @@
 		<dependency>
 			<groupId>org.apache.poi</groupId>
 			<artifactId>poi-ooxml</artifactId>
-			<version>6.0.0</version>
+			<version>6.0.1</version>
 		</dependency>
 		<dependency>
 			<groupId>org.apache.pdfbox</groupId>

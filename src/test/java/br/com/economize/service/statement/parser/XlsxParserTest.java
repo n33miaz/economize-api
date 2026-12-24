@@ -167,7 +167,7 @@ class XlsxParserTest {
     }
 
     @Test
-    @DisplayName("Linha sem data ou sem valor é pulada, não derruba o arquivo")
+    @DisplayName("Linha sem data ou com valor vazio é pulada, não derruba o arquivo")
     void linhaIncompletaEPulada() throws IOException {
         List<ParsedTransaction> lidas = parser.parse(planilha(
                 new String[] { "Data", "Descrição", "Valor" },
@@ -176,12 +176,77 @@ class XlsxParserTest {
                         { null, "SEM DATA", 20 },
                         { "07/03/2026", "SEM VALOR", null },
                         { "texto que não é data", "DATA RUIM", 30 },
-                        { "08/03/2026", "VALOR RUIM", "abc" },
+                        { "08/03/2026", "VALOR EM BRANCO", "  " },
+                        { null, "Total", "abc" },
                 }));
 
-        // Uma linha estragada no meio do extrato não pode custar o extrato todo
+        // Rodapé e linha de separação não são lançamento e não custam o extrato
         assertThat(lidas).extracting(ParsedTransaction::getDescription)
                 .containsExactly("BOA");
+    }
+
+    @Test
+    @DisplayName("Valor em texto como o banco escreve: milhar, cifrão e sinal")
+    void leValorEmTextoBrasileiro() throws IOException {
+        List<ParsedTransaction> lidas = parser.parse(planilha(
+                new String[] { "Data", "Descrição", "Valor" },
+                new Object[][] {
+                        { "05/03/2026", "A", "1.234,56" },
+                        { "05/03/2026", "B", "R$ 10,00" },
+                        { "05/03/2026", "C", "-1.234,56" },
+                        { "05/03/2026", "D", "-R$\u00A0609,79" },
+                        { "05/03/2026", "E", "1.234" },
+                        { "05/03/2026", "F", "-45.90" },
+                }));
+
+        assertThat(lidas).extracting(tx -> tx.getAmount().stripTrailingZeros().toPlainString())
+                .containsExactly("1234.56", "10", "-1234.56", "-609.79", "1234", "-45.9");
+    }
+
+    @Test
+    @DisplayName("Valor preenchido e ilegível recusa o arquivo e diz a linha")
+    void valorIlegivelRecusaOArquivo() throws IOException {
+        InputStream arquivo = planilha(
+                new String[] { "Data", "Descrição", "Valor" },
+                new Object[][] { { "05/03/2026", "BOA", 10 }, { "06/03/2026", "RUIM", "abc" } });
+
+        assertThatThrownBy(() -> parser.parse(arquivo))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Linha 3")
+                .hasMessageContaining("abc");
+    }
+
+    @Test
+    @DisplayName("Valor calculado por fórmula entra; fórmula com erro recusa o arquivo")
+    void valorDeFormula() throws IOException {
+        assertThat(parser.parse(planilhaComFormula("-5*2.5", true))).singleElement()
+                .satisfies(tx -> assertThat(tx.getAmount()).isEqualByComparingTo("-12.5"));
+
+        InputStream comErro = planilhaComFormula("1/0", true);
+        assertThatThrownBy(() -> parser.parse(comErro))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Linha 2");
+
+        // salva sem o resultado: entraria como zero
+        InputStream semResultado = planilhaComFormula("-5*2.5", false);
+        assertThatThrownBy(() -> parser.parse(semResultado))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Linha 2");
+    }
+
+    private InputStream planilhaComFormula(String formula, boolean calculada) throws IOException {
+        try (XSSFWorkbook wb = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            Sheet sheet = wb.createSheet("Extrato");
+            Row header = sheet.createRow(0);
+            header.createCell(0).setCellValue("Data");
+            header.createCell(1).setCellValue("Valor");
+            Row row = sheet.createRow(1);
+            row.createCell(0).setCellValue("05/03/2026");
+            row.createCell(1).setCellFormula(formula);
+            if (calculada) wb.getCreationHelper().createFormulaEvaluator().evaluateAll();
+            wb.write(out);
+            return new ByteArrayInputStream(out.toByteArray());
+        }
     }
 
     @Test

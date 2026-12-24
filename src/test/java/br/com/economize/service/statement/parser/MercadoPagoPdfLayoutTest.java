@@ -17,8 +17,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * de cima quanto o começo da de baixo. Ler errado troca o estabelecimento de
  * dono, que é justamente o dado de que a categorização vive.
  *
- * <p>O texto abaixo é a transcrição fiel do que o PDFBox extrai de um extrato
- * real (nomes trocados), incluindo o cabeçalho que se repete a cada página.
+ * <p>O texto abaixo segue o formato do que o PDFBox extrai do extrato, com nomes e
+ * números de exemplo, incluindo o cabeçalho que se repete a cada página.
  */
 @DisplayName("Extrato do Mercado Pago (PDF)")
 class MercadoPagoPdfLayoutTest {
@@ -26,7 +26,7 @@ class MercadoPagoPdfLayoutTest {
     private static final String TEXTO = """
             EXTRATO DE CONTA
             Fulana de Tal
-            CPF/CNPJ: 00000000000 Agencia: 1 Conta: 76986963927
+            CPF/CNPJ: 00000000000 Agencia: 1 Conta: 10000000001
             Periodo: De 01-08-2026 al 31-08-2026
             Entradas: R$ 2.802,23
             Saldo inicial: R$ 1.100,47 Saldo final: R$ 1.040,25
@@ -34,27 +34,27 @@ class MercadoPagoPdfLayoutTest {
             DETALHE DOS MOVIMENTOS
             Data Descricao ID da operacao Valor Saldo
             Pagamento com QR Pix
-            01-08-2026 SUPERMERCADOS 170691932753 R$ -194,99 R$ 905,48
+            01-08-2026 SUPERMERCADOS 100000000001 R$ -194,99 R$ 905,48
             SEROPEDICA LTDA
-            03-08-2026 Rendimentos 1747698576937 R$ 0,46 R$ 905,94
-            06-08-2026 Rendimentos 1747926116691 R$ 0,38 R$ 907,10
-            Pix recebido ERIC ANDRADE
-            06-08-2026 171555930695 R$ 350,00 R$ 1.257,10
+            03-08-2026 Rendimentos 1000000000001 R$ 0,46 R$ 905,94
+            06-08-2026 Rendimentos 1000000000002 R$ 0,38 R$ 907,10
+            Pix recebido HUGO ARANTES
+            06-08-2026 100000000002 R$ 350,00 R$ 1.257,10
             SERVICOS INDUSTRIAIS LTDA
-            Pix enviado Joao Cormino
-            07-08-2026 172604220466 R$ -650,00 R$ 607,48
-            Manso
+            Pix enviado Joao Valim
+            07-08-2026 100000000003 R$ -650,00 R$ 607,48
+            Prates
             Pix recebido FULANA DOS
-            07-08-2026 172653021776 R$ 729,92 R$ 1.337,40
+            07-08-2026 100000000004 R$ 729,92 R$ 1.337,40
             SANTOS
-            07-08-2026 Dinheiro reservado Futuro 171748706757 R$ -729,92 R$ 607,48
+            07-08-2026 Dinheiro reservado Futuro 100000000005 R$ -729,92 R$ 607,48
             1/4
             Data Descricao ID da operacao Valor Saldo
             Pagamento com QR Pix VILA
-            13-08-2026 SONIA COMERCIO E 172701915071 R$ -429,00 R$ 566,95
+            13-08-2026 SONIA COMERCIO E 100000000006 R$ -429,00 R$ 566,95
             REVENDA DE GAS LTDA
-            13-08-2026 Pix enviado 172810097131 R$ -140,77 R$ 426,18
-            13-08-2026 Pagamento Cartao de credito 172810765119 R$ -9,07 R$ 417,11
+            13-08-2026 Pix enviado 100000000007 R$ -140,77 R$ 426,18
+            13-08-2026 Pagamento Cartao de credito 100000000008 R$ -9,07 R$ 417,11
             Mercado Pago Instituicao de Pagamento Ltda. CNPJ n. 10.573.521/0001-91.
             """;
 
@@ -96,17 +96,17 @@ class MercadoPagoPdfLayoutTest {
         // não pode herdá-la
         assertThat(lidas.get(1).getDescription()).isEqualTo("Rendimentos");
         // E o inverso: depois de um "Rendimentos" completo vem uma sobra
-        // ("Pix recebido ERIC ANDRADE") que é o COMEÇO do de baixo
+        // ("Pix recebido HUGO ARANTES") que é o COMEÇO do de baixo
         assertThat(lidas.get(2).getDescription()).isEqualTo("Rendimentos");
         assertThat(lidas.get(3).getDescription())
-                .isEqualTo("Pix recebido ERIC ANDRADE SERVICOS INDUSTRIAIS LTDA");
+                .isEqualTo("Pix recebido HUGO ARANTES SERVICOS INDUSTRIAIS LTDA");
     }
 
     @Test
     @DisplayName("duas sobras seguidas se dividem entre o de cima e o de baixo")
     void splitsATwoLineStrayBlock() {
-        // "Manso" fecha o Pix enviado; "Pix recebido FULANA DOS" abre o seguinte
-        assertThat(lidas.get(4).getDescription()).isEqualTo("Pix enviado Joao Cormino Manso");
+        // "Prates" fecha o Pix enviado; "Pix recebido FULANA DOS" abre o seguinte
+        assertThat(lidas.get(4).getDescription()).isEqualTo("Pix enviado Joao Valim Prates");
         assertThat(lidas.get(5).getDescription()).isEqualTo("Pix recebido FULANA DOS SANTOS");
     }
 
@@ -122,7 +122,7 @@ class MercadoPagoPdfLayoutTest {
     @Test
     @DisplayName("o id da operação vira a chave — reenviar o mesmo mês não duplica")
     void usesTheOperationIdAsTheKey() {
-        assertThat(lidas.get(0).getExternalId()).isEqualTo("MP-170691932753");
+        assertThat(lidas.get(0).getExternalId()).isEqualTo("MP-100000000001");
         assertThat(lidas).extracting(ParsedTransaction::getExternalId).doesNotHaveDuplicates();
     }
 
@@ -145,7 +145,7 @@ class MercadoPagoPdfLayoutTest {
     @Test
     @DisplayName("mês sem movimento devolve lista vazia, e não lixo")
     void emptyMonthYieldsNothing() {
-        // Abril de 2026 na conta real: R$ 0,00 de entrada e de saída
+        // Mês sem lançamento: R$ 0,00 de entrada e de saída
         String vazio = """
                 EXTRATO DE CONTA
                 Periodo: De 01-04-2026 al 30-04-2026
@@ -160,14 +160,14 @@ class MercadoPagoPdfLayoutTest {
     @Test
     @DisplayName("Mês parado: o extrato diz que não houve movimento, e isso não é falha de leitura")
     void reconheceMesSemMovimento() {
-        // Texto real do extrato de abril/2026 (conta que ficou o mês inteiro
+        // Texto no formato do extrato de um mês parado (conta que ficou o mês inteiro
         // zerada). Sem esta distinção o upload respondia "não foi possível
         // extrair transações confiáveis — exporte em OFX", que manda procurar
         // defeito num arquivo perfeito.
         String abril = """
                 EXTRATO DE CONTA
                 Fulana de Tal
-                CPF/CNPJ: 00000000000  1  76986963927Agencia: Conta:
+                CPF/CNPJ: 00000000000  1  10000000001Agencia: Conta:
                  De 01-04-2026 al 30-04-2026Periodo:
                 Saldo inicial: R$ 0,00
                 Entradas: R$ 0,00

@@ -21,9 +21,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * O relatório de liberações do Mercado Pago (settlement_v2) entrando pelo
  * leitor de XLSX.
  *
- * <p>As linhas de exemplo são as do arquivo real de 06/09/2026 (valores e ids
- * verdadeiros, sem dado pessoal): uma transferência recebida, uma compra no
- * cartão de crédito com canal "Mercado Livre" e um cashback pago em saldo.
+ * <p>As linhas de exemplo seguem o formato do relatório, com ids de exemplo:
+ * uma transferência recebida, uma compra no cartão de crédito com canal
+ * "Mercado Livre" e um cashback pago em saldo.
  */
 @DisplayName("XlsxParser — relatório de liberações do Mercado Pago")
 class MercadoPagoSettlementLayoutTest {
@@ -35,13 +35,13 @@ class MercadoPagoSettlementLayoutTest {
             "DATA DE LIBERAÇÃO DO DINHEIRO", "CANAL DE VENDA", "PLATAFORMA DE PAGAMENTO"};
 
     private static final String[][] LINHAS = {
-            {"176548196337", "Transferência bancária", "Pagamento aprovado", "325.41",
+            {"100000000009", "Transferência bancária", "Pagamento aprovado", "325.41",
                     "2026-09-05T19:32:10.000-03:00", "0.00", "2026-09-05T19:32:10.000-03:00", "325.41",
                     "0.00", "2026-09-05T19:32:10.000-03:00", "", ""},
-            {"172794810175", "Cartão de crédito", "Pagamento aprovado", "-641.14",
+            {"100000000010", "Cartão de crédito", "Pagamento aprovado", "-641.14",
                     "2026-08-13T20:04:32.000-03:00", "0.00", "2026-08-13T20:04:35.000-03:00", "-641.14",
                     "0.00", "2026-08-13T20:04:35.000-03:00", "Mercado Livre", ""},
-            {"171824453863", "available_money", "Cashback", "169.98",
+            {"100000000011", "available_money", "Cashback", "169.98",
                     "2026-08-08T12:24:32.000-03:00", "0.00", "2026-08-13T10:13:46.000-03:00", "169.98",
                     "0.00", "2026-08-13T10:13:46.000-03:00", "", ""}};
 
@@ -69,7 +69,7 @@ class MercadoPagoSettlementLayoutTest {
 
         assertThat(txs).hasSize(3);
         assertThat(txs).extracting(ParsedTransaction::getExternalId)
-                .containsExactly("MP-176548196337", "MP-172794810175", "MP-171824453863");
+                .containsExactly("MP-100000000009", "MP-100000000010", "MP-100000000011");
     }
 
     @Test
@@ -77,7 +77,7 @@ class MercadoPagoSettlementLayoutTest {
     void idExternoVemDoProvedor() throws IOException {
         List<ParsedTransaction> txs = parser.parse(planilha(CABECALHO, LINHAS));
 
-        assertThat(txs.get(0).getExternalId()).isEqualTo("MP-176548196337");
+        assertThat(txs.get(0).getExternalId()).isEqualTo("MP-100000000009");
     }
 
     @Test

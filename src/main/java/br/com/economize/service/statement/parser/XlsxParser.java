@@ -4,10 +4,12 @@ import br.com.economize.config.StatementImportProperties;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.poi.openxml4j.util.ZipSecureFile;
 import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.ss.usermodel.DateUtil;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.xssf.usermodel.XSSFCell;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -16,6 +18,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -40,6 +43,9 @@ public class XlsxParser implements StatementParserStrategy {
      * estilos, strings, relações); o POI aceitaria até 1000.
      */
     private static final int MAX_ENTRIES = 100;
+
+    /** Casas da coluna de valor no banco. */
+    private static final int AMOUNT_SCALE = 4;
 
     private final StatementImportProperties limits;
 
@@ -96,18 +102,22 @@ public class XlsxParser implements StatementParserStrategy {
             if (dateCol < 0 || amountCol < 0) {
                 throw new IllegalArgumentException("XLSX precisa ter colunas Data e Valor");
             }
+            Map<String, Integer> occurrences = new HashMap<>();
             for (int i = sheet.getFirstRowNum() + 1; i <= sheet.getLastRowNum(); i++) {
                 Row row = sheet.getRow(i);
                 if (row == null) continue;
+                // sem data não é lançamento (rodapé, total): o valor nem é lido
                 OffsetDateTime date = readDate(row.getCell(dateCol));
-                BigDecimal value = readNumber(row.getCell(amountCol));
+                if (date == null) continue;
+                BigDecimal value = readNumber(row.getCell(amountCol), i + 1);
+                if (value == null) continue;
                 String desc = descCol >= 0 ? readString(row.getCell(descCol)) : "";
-                if (date == null || value == null) continue;
+                if (desc == null) desc = "";
                 out.add(ParsedTransaction.builder()
-                        .externalId("XLSX-" + i + "-" + date)
+                        .externalId(TxtParser.rowId("XLSX", date, value, desc, occurrences))
                         .type(value.signum() >= 0 ? "CREDIT" : "DEBIT")
                         .amount(value)
-                        .description(desc != null ? desc : "")
+                        .description(desc)
                         .date(date)
                         .build());
             }
@@ -216,19 +226,25 @@ public class XlsxParser implements StatementParserStrategy {
         return null;
     }
 
-    private BigDecimal readNumber(Cell cell) {
+    /** Nulo só quando a célula está vazia; preenchida e ilegível recusa o arquivo. */
+    private BigDecimal readNumber(Cell cell, int lineNumber) {
         if (cell == null) return null;
-        return switch (cell.getCellType()) {
+        CellType type = cell.getCellType() == CellType.FORMULA
+                ? cell.getCachedFormulaResultType() : cell.getCellType();
+        // Fórmula salva sem o resultado: o POI responderia zero
+        if (cell instanceof XSSFCell xssf && cell.getCellType() == CellType.FORMULA && xssf.getRawValue() == null) {
+            throw CsvParser.unreadableAmount(cell.toString(), lineNumber);
+        }
+        BigDecimal value = switch (type) {
+            case BLANK -> null;
             case NUMERIC -> BigDecimal.valueOf(cell.getNumericCellValue());
-            case STRING -> {
-                try {
-                    yield new BigDecimal(cell.getStringCellValue().replace(",", ".").trim());
-                } catch (Exception e) {
-                    yield null;
-                }
-            }
-            default -> null;
+            case STRING -> CsvParser.readAmount(cell.getStringCellValue(), lineNumber);
+            default -> throw CsvParser.unreadableAmount(cell.toString(), lineNumber);
         };
+        // A conta em ponto flutuante traz mais casas do que o banco guarda; sem
+        // arredondar igual, o reenvio não casaria com a linha já gravada
+        return value == null || value.scale() <= AMOUNT_SCALE
+                ? value : value.setScale(AMOUNT_SCALE, RoundingMode.HALF_UP);
     }
 
     private String readString(Cell cell) {

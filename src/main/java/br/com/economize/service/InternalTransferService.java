@@ -9,6 +9,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.time.OffsetDateTime;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.List;
@@ -31,7 +32,7 @@ import java.util.UUID;
  *
  * <p><b>O sinal usado é o nome do próprio titular na descrição</b>, e é forte por
  * construção: o extrato escreve a contraparte do Pix, então "Pix recebido -
- * Neemias Cormino Manso" na conta do Neemias é ele pagando a si mesmo. Exige o
+ * Norberto Valim Prates" na conta do Norberto é ele pagando a si mesmo. Exige o
  * nome com <b>pelo menos dois tokens</b> (nome + sobrenome): um "Ana" solto
  * casaria com qualquer Ana do país.
  */
@@ -54,6 +55,7 @@ public class InternalTransferService {
                 .findByIdAndUserId(transactionId, user.getId())
                 .orElseThrow(() -> new ResourceNotFoundException("Transação não encontrada"));
         tx.setInternalTransfer(internal);
+        tx.setInternalDecidedAt(OffsetDateTime.now());
         return bankTransactionRepository.save(tx);
     }
 
@@ -61,9 +63,9 @@ public class InternalTransferService {
      * Varre o histórico e marca as transferências em que a contraparte é o
      * próprio titular.
      *
-     * <p>Não desmarca nada: linha que já está marcada (pela importação ou pela
-     * mão do usuário) fica como está. Assim rodar duas vezes é seguro, e uma
-     * decisão manual nunca é desfeita por esta varredura.
+     * <p>Não desmarca nada, e pula a linha sobre a qual o usuário já decidiu,
+     * nos dois sentidos: a que ele desmarcou continua desmarcada. Assim rodar
+     * duas vezes é seguro, e uma decisão manual nunca é desfeita aqui.
      */
     public Outcome reconcileByOwnName(String email) {
         return reconcileByOwnName(email, null);
@@ -101,7 +103,7 @@ public class InternalTransferService {
                                 user.getId(), janela.from(0), janela.until(0));
         Set<UUID> toMark = new LinkedHashSet<>();
         for (BankTransaction tx : all) {
-            if (tx.isInternalTransfer()) continue;
+            if (tx.isInternalTransfer() || tx.getInternalDecidedAt() != null) continue;
             String normalized = CounterpartyMatcher.normalize(tx.getDescription());
             if (normalized.isEmpty()) continue;
             if (!CounterpartyMatcher.TRANSFER_LIKE.matcher(normalized).find()) continue;

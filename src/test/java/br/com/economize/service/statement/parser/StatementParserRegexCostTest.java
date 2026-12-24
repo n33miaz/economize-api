@@ -2,6 +2,8 @@ package br.com.economize.service.statement.parser;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
 import java.math.BigDecimal;
@@ -75,6 +77,15 @@ class StatementParserRegexCostTest {
         List<ParsedTransaction> lidas = assertTimeoutPreemptively(PRAZO,
                 () -> new TxtParser().parse(bytes(arquivo)));
         assertThat(lidas).isEmpty();
+    }
+
+    @ParameterizedTest(name = "\"{0}\" repetido")
+    @ValueSource(strings = {"1", "1234567890123456 ", "123.", "123 "})
+    @DisplayName("TXT: linha de 1 MB só de dígitos termina em menos de um segundo")
+    void txtLinhaGiganteDeDigitos(String trecho) {
+        String linha = "01/01/2020 a " + trecho.repeat(1_000_000 / trecho.length());
+        assertTimeoutPreemptively(Duration.ofSeconds(1),
+                () -> new TxtParser().parse(bytes(linha)));
     }
 
     @Test

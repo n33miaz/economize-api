@@ -10,6 +10,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -79,6 +80,7 @@ public class DuplicateTransactionService {
                 .orElseThrow(() -> new ResourceNotFoundException("Transação não encontrada"));
         tx.setIgnored(ignored);
         tx.setIgnoredReason(ignored ? BankTransaction.IgnoredReason.USER : null);
+        tx.setIgnoredDecidedAt(OffsetDateTime.now());
         return bankTransactionRepository.save(tx);
     }
 
@@ -152,8 +154,10 @@ public class DuplicateTransactionService {
             if (mesmoValor.size() < 2) continue;
             List<BankTransaction> comConta = mesmoValor.stream()
                     .filter(t -> t.getAccountId() != null).toList();
+            // Só o lado do arquivo é marcado, então só nele a decisão da pessoa
+            // tira a linha do pareamento: a que ela trouxe de volta não é cópia
             List<BankTransaction> semConta = new ArrayList<>(mesmoValor.stream()
-                    .filter(t -> t.getAccountId() == null).toList());
+                    .filter(t -> t.getAccountId() == null && t.getIgnoredDecidedAt() == null).toList());
 
             for (BankTransaction conector : comConta) {
                 BankTransaction par = null;
@@ -193,7 +197,7 @@ public class DuplicateTransactionService {
      *
      * <p>Valor idêntico e um dia de diferença não bastam, e isso foi medido: no
      * extrato do dono, 03 e 04/06 têm <b>duas</b> saídas de R$ 416,78 do lado do
-     * arquivo — "Pagamento de fatura" e "Pix enviado - Neemias Cormino Manso",
+     * arquivo — "Pagamento de fatura" e "Pix enviado - Norberto Valim Prates",
      * que são as duas pernas do mesmo dinheiro, não a mesma linha. Rodando a
      * varredura de novo depois de marcar o par certo, a linha da conexão sobrava
      * e casava com a perna errada.
@@ -201,7 +205,7 @@ public class DuplicateTransactionService {
      * <p>O critério é <b>duas palavras de três letras ou mais em comum</b>. As
      * duas fontes escrevem o mesmo lançamento de jeitos diferentes ("Pix
      * enviado: Cp :54811417-PUSHINPAY" e "Pix enviado - Pushinpay"), mas sempre
-     * com o mesmo começo; e "pagamento de fatura" contra "pix enviado neemias"
+     * com o mesmo começo; e "pagamento de fatura" contra "pix enviado norberto"
      * não compartilha nada com três letras — "de" não conta, e é por isso que o
      * piso é de três.
      */

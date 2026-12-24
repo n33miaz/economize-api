@@ -13,7 +13,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -49,7 +48,6 @@ class PluggyItemServiceTest {
     @Mock
     private ConnectorAccountRepository accountRepository;
 
-    @InjectMocks
     private PluggyItemService service;
 
     private User user;
@@ -57,6 +55,8 @@ class PluggyItemServiceTest {
     @BeforeEach
     void setUp() {
         user = User.builder().id(UUID.randomUUID()).email(EMAIL).name("Teste").password("x").build();
+        service = new PluggyItemService(pluggyClient, userRepository, pluggyItemRepository, accountRepository,
+                new PluggyItemRevoker(pluggyClient));
         ReflectionTestUtils.setField(service, "itemIdsRaw", "");
         ReflectionTestUtils.setField(service, "ownerEmail", "");
     }
@@ -254,6 +254,7 @@ class PluggyItemServiceTest {
         PluggyItem item = PluggyItem.builder().id(id).user(user).itemId(ITEM_ID).build();
         when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user));
         when(pluggyItemRepository.findByIdAndUserId(id, user.getId())).thenReturn(Optional.of(item));
+        when(pluggyClient.isConfigured()).thenReturn(true);
         when(pluggyClient.authenticate()).thenReturn("api-key");
 
         service.unlink(EMAIL, id);
@@ -269,6 +270,7 @@ class PluggyItemServiceTest {
         PluggyItem item = PluggyItem.builder().id(id).user(user).itemId(ITEM_ID).build();
         when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user));
         when(pluggyItemRepository.findByIdAndUserId(id, user.getId())).thenReturn(Optional.of(item));
+        when(pluggyClient.isConfigured()).thenReturn(true);
         when(pluggyClient.authenticate()).thenThrow(new IllegalStateException("Pluggy fora do ar"));
 
         service.unlink(EMAIL, id);

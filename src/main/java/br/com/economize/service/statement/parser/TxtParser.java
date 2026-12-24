@@ -14,7 +14,10 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -23,7 +26,7 @@ import java.util.regex.Pattern;
 public class TxtParser implements StatementParserStrategy {
 
     /*
-     * Aceita exatamente as mesmas linhas da forma antiga,
+     * Procura como a forma antiga,
      * "(data)\s+(.+?)\s+(valor)" com find(), mas sem a volta atrás que a fazia
      * explodir: com espaços sobrando na linha, os dois \s+ e a descrição
      * disputavam os mesmos brancos (custo cúbico no tamanho da corrida), e o
@@ -35,10 +38,15 @@ public class TxtParser implements StatementParserStrategy {
      *   de uma corrida de brancos dava o mesmo valor, tentado de novo.
      * - O segundo ramo guarda o caso raro "data, 3+ brancos e valor", em que a
      *   forma antiga devolvia um branco como descrição (vazia após o trim).
+     *
+     * O valor vem com milhar separado ou com os dígitos corridos, sempre inteiro.
+     * O teto de 15 dígitos é o que a coluna do banco guarda: corrida maior (linha
+     * digitável de boleto) é descrição, e cada tentativa tem custo constante.
      */
     private static final Pattern LINE = Pattern.compile(
             "(\\d{2}/\\d{2}/\\d{4})(?:\\s++(.+?)(?<=\\S)|\\s(\\s))\\s++"
-                    + "(-?R?\\$?\\s?\\d{1,3}(?:[.\\s]\\d{3})*(?:,\\d{2})?)");
+                    + "(-?R?\\$?\\s?"
+                    + "(?:\\d{1,3}(?:[.\\s]\\d{3}(?!\\d)){1,4}+|\\d{1,15}+(?!\\d))(?:,\\d{1,2})?)");
 
     /** Onde uma tentativa pode começar: a data seguida de branco. */
     private static final Pattern INICIO = Pattern.compile("\\d{2}/\\d{2}/\\d{4}\\s");
@@ -55,9 +63,9 @@ public class TxtParser implements StatementParserStrategy {
         List<ParsedTransaction> result = new ArrayList<>();
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
             String line;
-            int seq = 0;
+            Map<String, Integer> occurrences = new HashMap<>();
             while ((line = reader.readLine()) != null) {
-                ParsedTransaction tx = parseLine(line, seq++);
+                ParsedTransaction tx = parseLine(line, occurrences);
                 if (tx != null) result.add(tx);
             }
         } catch (IOException e) {
@@ -66,7 +74,7 @@ public class TxtParser implements StatementParserStrategy {
         return result;
     }
 
-    private ParsedTransaction parseLine(String line, int seq) {
+    private ParsedTransaction parseLine(String line, Map<String, Integer> occurrences) {
         Matcher matcher = primeiraOcorrencia(line);
         if (matcher == null) return null;
         String date = matcher.group(1);
@@ -88,12 +96,30 @@ public class TxtParser implements StatementParserStrategy {
             return null;
         }
         return ParsedTransaction.builder()
-                .externalId("TXT-" + seq + "-" + date)
+                .externalId(rowId("TXT", parsedDate, value, desc, occurrences))
                 .type(value.signum() >= 0 ? "CREDIT" : "DEBIT")
                 .amount(value)
                 .description(desc)
                 .date(parsedDate)
                 .build();
+    }
+
+    /**
+     * Id de uma linha que o banco não identificou: dia, valor, descrição e a
+     * n-ésima ocorrência dessa trinca no arquivo, na mesma receita do CSV. A
+     * posição da linha não entra: com ela, outra compra na mesma linha e data
+     * de um segundo arquivo passava por já importada e se perdia.
+     *
+     * @param occurrences contagem do arquivo em leitura, um mapa novo por arquivo
+     */
+    static String rowId(String prefix, OffsetDateTime date, BigDecimal amount, String description,
+                        Map<String, Integer> occurrences) {
+        String text = description.strip().toLowerCase(Locale.ROOT);
+        String key = prefix + "-" + date.toLocalDate().format(DateTimeFormatter.BASIC_ISO_DATE)
+                + "-" + amount.stripTrailingZeros().toPlainString()
+                + "-" + Integer.toHexString(text.hashCode());
+        int occurrence = occurrences.merge(key, 1, Integer::sum) - 1;
+        return key + "-" + occurrence;
     }
 
     /**
