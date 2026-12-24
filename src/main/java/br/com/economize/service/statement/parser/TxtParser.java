@@ -26,7 +26,7 @@ import java.util.regex.Pattern;
 public class TxtParser implements StatementParserStrategy {
 
     /*
-     * Aceita exatamente as mesmas linhas da forma antiga,
+     * Procura como a forma antiga,
      * "(data)\s+(.+?)\s+(valor)" com find(), mas sem a volta atrás que a fazia
      * explodir: com espaços sobrando na linha, os dois \s+ e a descrição
      * disputavam os mesmos brancos (custo cúbico no tamanho da corrida), e o
@@ -38,10 +38,15 @@ public class TxtParser implements StatementParserStrategy {
      *   de uma corrida de brancos dava o mesmo valor, tentado de novo.
      * - O segundo ramo guarda o caso raro "data, 3+ brancos e valor", em que a
      *   forma antiga devolvia um branco como descrição (vazia após o trim).
+     *
+     * O valor vem com milhar separado ou com os dígitos corridos, sempre inteiro.
+     * O teto de 15 dígitos é o que a coluna do banco guarda: corrida maior (linha
+     * digitável de boleto) é descrição, e cada tentativa tem custo constante.
      */
     private static final Pattern LINE = Pattern.compile(
             "(\\d{2}/\\d{2}/\\d{4})(?:\\s++(.+?)(?<=\\S)|\\s(\\s))\\s++"
-                    + "(-?R?\\$?\\s?\\d{1,3}(?:[.\\s]\\d{3})*(?:,\\d{2})?)");
+                    + "(-?R?\\$?\\s?"
+                    + "(?:\\d{1,3}(?:[.\\s]\\d{3}(?!\\d)){1,4}+|\\d{1,15}+(?!\\d))(?:,\\d{1,2})?)");
 
     /** Onde uma tentativa pode começar: a data seguida de branco. */
     private static final Pattern INICIO = Pattern.compile("\\d{2}/\\d{2}/\\d{4}\\s");
