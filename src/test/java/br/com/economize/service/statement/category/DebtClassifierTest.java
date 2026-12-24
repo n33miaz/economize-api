@@ -86,6 +86,19 @@ class DebtClassifierTest {
                 .isEqualTo(DebtKind.INSTALLMENT);
     }
 
+    @Test
+    void prestacaoDeServicosNaoEDividaEPrestacaoDeCasaE() {
+        assertThat(DebtClassifier.classify("PRESTAÇÃO DE SERVIÇOS CONTABEIS").kind())
+                .isEqualTo(DebtKind.NONE);
+        assertThat(DebtClassifier.classify("Prestacao servico limpeza").kind())
+                .isEqualTo(DebtKind.NONE);
+        assertThat(DebtClassifier.classify("PRESTACAO CASA").kind())
+                .isEqualTo(DebtKind.INSTALLMENT);
+        // a palavra de parcela ao lado continua valendo
+        assertThat(DebtClassifier.classify("PRESTACAO DE SERVICOS PARCELA 2/5").remaining())
+                .isEqualTo(3);
+    }
+
     // ----------------------------------------------------------- limites
 
     @Test

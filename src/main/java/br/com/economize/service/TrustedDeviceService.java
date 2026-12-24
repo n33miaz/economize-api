@@ -84,7 +84,8 @@ public class TrustedDeviceService {
         // Endereço novo no aparelho conhecido: avisa, mas NÃO barra. Quem viaja
         // ou troca de operadora não pode ser tratado como invasor
         if (ipHash != null && device.getLastIpHash() != null && !ipHash.equals(device.getLastIpHash())) {
-            notifyNewLocation(user, device.getLabel());
+            // limpo de novo: o nome pode ter sido guardado antes da limpeza
+            notifyNewLocation(user, cleanLabel(device.getLabel()));
         }
         device.setLastIpHash(ipHash);
         deviceRepository.save(device);
@@ -107,7 +108,7 @@ public class TrustedDeviceService {
         deviceRepository.save(TrustedDevice.builder()
                 .user(user)
                 .tokenHash(sha256(token))
-                .label(label == null || label.isBlank() ? null : truncate(label.trim()))
+                .label(cleanLabel(label))
                 .lastIpHash(ip == null ? null : sha256(ip))
                 .lastUsedAt(OffsetDateTime.now())
                 .expiresAt(OffsetDateTime.now().plusDays(TRUST_DAYS))
@@ -164,8 +165,17 @@ public class TrustedDeviceService {
         }
     }
 
-    private static String truncate(String value) {
-        return value.length() <= 120 ? value : value.substring(0, 120);
+    /**
+     * O nome do aparelho numa linha só: ele vem do cliente e aparece em log, em
+     * e-mail e na lista. Quebra de linha e caractere de controle viram espaço;
+     * o que sobrar vazio é o mesmo que não ter nome.
+     */
+    private static String cleanLabel(String label) {
+        if (label == null) return null;
+        // \R pega também os separadores de linha Unicode, que não são controle
+        String clean = label.replaceAll("\\R", " ").replaceAll("\\p{Cc}", " ").strip();
+        if (clean.isEmpty()) return null;
+        return clean.length() <= 120 ? clean : clean.substring(0, 120);
     }
 
     private static String sha256(String value) {
