@@ -10,6 +10,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -79,6 +80,7 @@ public class DuplicateTransactionService {
                 .orElseThrow(() -> new ResourceNotFoundException("Transação não encontrada"));
         tx.setIgnored(ignored);
         tx.setIgnoredReason(ignored ? BankTransaction.IgnoredReason.USER : null);
+        tx.setIgnoredDecidedAt(OffsetDateTime.now());
         return bankTransactionRepository.save(tx);
     }
 
@@ -152,8 +154,10 @@ public class DuplicateTransactionService {
             if (mesmoValor.size() < 2) continue;
             List<BankTransaction> comConta = mesmoValor.stream()
                     .filter(t -> t.getAccountId() != null).toList();
+            // Só o lado do arquivo é marcado, então só nele a decisão da pessoa
+            // tira a linha do pareamento: a que ela trouxe de volta não é cópia
             List<BankTransaction> semConta = new ArrayList<>(mesmoValor.stream()
-                    .filter(t -> t.getAccountId() == null).toList());
+                    .filter(t -> t.getAccountId() == null && t.getIgnoredDecidedAt() == null).toList());
 
             for (BankTransaction conector : comConta) {
                 BankTransaction par = null;

@@ -261,6 +261,7 @@ public interface BankTransactionRepository extends JpaRepository<BankTransaction
             where t.user.id = :userId
               and t.amount = :amount
               and t.internalTransfer = false
+              and t.internalDecidedAt is null
               and t.refunded = false
               and t.ignored = false
               and t.date >= :start and t.date < :end
@@ -274,10 +275,14 @@ public interface BankTransactionRepository extends JpaRepository<BankTransaction
     // Marca em bloco, por id: a linha corrigida foi lida fora de transação (o
     // pipeline de importação roda no boundedElastic, sem sessão aberta), então
     // um UPDATE direto é mais previsível do que remontar entidade destacada.
+    //
+    // A linha decidida pela pessoa (V47) fica de fora AQUI, e não só em quem
+    // chama: toda varredura e a importação passam por este UPDATE. Vale igual
+    // para as outras marcas em bloco e para o desfazer delas.
     @Modifying
     @Transactional
     @Query("update BankTransaction t set t.internalTransfer = true "
-            + "where t.user.id = :userId and t.id in :ids")
+            + "where t.user.id = :userId and t.id in :ids and t.internalDecidedAt is null")
     int markAsInternalTransfer(@Param("userId") UUID userId, @Param("ids") Collection<UUID> ids);
 
     /**
@@ -288,7 +293,7 @@ public interface BankTransactionRepository extends JpaRepository<BankTransaction
     @Modifying
     @Transactional
     @Query("update BankTransaction t set t.familyTransfer = true "
-            + "where t.user.id = :userId and t.id in :ids")
+            + "where t.user.id = :userId and t.id in :ids and t.familyDecidedAt is null")
     int markAsFamilyTransfer(@Param("userId") UUID userId, @Param("ids") Collection<UUID> ids);
 
     // ------------------------------------------------------------------
@@ -369,30 +374,34 @@ public interface BankTransactionRepository extends JpaRepository<BankTransaction
     // EC-202: o DESFAZER de uma passada de vigia. Soltam exatamente os ids
     // que aquela passada marcou — nunca uma varredura inteira. Uma linha que
     // o usuário marcou à mão depois continua marcada, porque decisão de gente
-    // vence varredura em qualquer direção, e o conjunto de ids gravado na
-    // passada é o que garante isso.
+    // vence varredura em qualquer direção: o conjunto de ids limita o alcance,
+    // e o registro da decisão (V47) protege a linha que está nele.
     // ------------------------------------------------------------------
 
     @Modifying
     @Transactional
     @Query("update BankTransaction t set t.internalTransfer = false "
-            + "where t.user.id = :userId and t.id in :ids")
+            + "where t.user.id = :userId and t.id in :ids and t.internalDecidedAt is null")
     int clearInternalTransfer(@Param("userId") UUID userId, @Param("ids") Collection<UUID> ids);
 
     @Modifying
     @Transactional
     @Query("update BankTransaction t set t.familyTransfer = false "
-            + "where t.user.id = :userId and t.id in :ids")
+            + "where t.user.id = :userId and t.id in :ids and t.familyDecidedAt is null")
     int clearFamilyTransfer(@Param("userId") UUID userId, @Param("ids") Collection<UUID> ids);
 
     /**
      * Solta TODAS as marcas de Pix da casa de um usuário — quem sai da casa
      * (ou a vê desfeita) não tem mais com quem trocar dinheiro "da casa".
      * Amarrado ao user_id: nunca toca linha de outra pessoa.
+     *
+     * <p>Não é o desfazer de uma varredura: o "é da casa" dito à mão valia para
+     * a casa que acabou, então sai junto com o registro da decisão. O "não é da
+     * casa" não está marcado, não é alcançado e continua valendo.
      */
     @Modifying
     @Transactional
-    @Query("update BankTransaction t set t.familyTransfer = false "
+    @Query("update BankTransaction t set t.familyTransfer = false, t.familyDecidedAt = null "
             + "where t.user.id = :userId and t.familyTransfer = true")
     int clearAllFamilyTransfers(@Param("userId") UUID userId);
 
@@ -404,7 +413,7 @@ public interface BankTransactionRepository extends JpaRepository<BankTransaction
     @Modifying
     @Transactional
     @Query("update BankTransaction t set t.ignored = false, t.ignoredReason = null "
-            + "where t.user.id = :userId and t.id in :ids")
+            + "where t.user.id = :userId and t.id in :ids and t.ignoredDecidedAt is null")
     int clearIgnored(@Param("userId") UUID userId, @Param("ids") Collection<UUID> ids);
 
     // ------------------------------------------------------------------
@@ -563,7 +572,7 @@ public interface BankTransactionRepository extends JpaRepository<BankTransaction
     @Transactional
     @Query("update BankTransaction t set t.ignored = true, "
             + "t.ignoredReason = br.com.economize.model.BankTransaction$IgnoredReason.DUPLICATE "
-            + "where t.user.id = :userId and t.id in :ids")
+            + "where t.user.id = :userId and t.id in :ids and t.ignoredDecidedAt is null")
     int markAsIgnoredDuplicate(@Param("userId") UUID userId, @Param("ids") Collection<UUID> ids);
 
     interface CategoryTotal {
