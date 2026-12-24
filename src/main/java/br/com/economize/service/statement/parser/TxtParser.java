@@ -14,7 +14,10 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -55,9 +58,9 @@ public class TxtParser implements StatementParserStrategy {
         List<ParsedTransaction> result = new ArrayList<>();
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
             String line;
-            int seq = 0;
+            Map<String, Integer> occurrences = new HashMap<>();
             while ((line = reader.readLine()) != null) {
-                ParsedTransaction tx = parseLine(line, seq++);
+                ParsedTransaction tx = parseLine(line, occurrences);
                 if (tx != null) result.add(tx);
             }
         } catch (IOException e) {
@@ -66,7 +69,7 @@ public class TxtParser implements StatementParserStrategy {
         return result;
     }
 
-    private ParsedTransaction parseLine(String line, int seq) {
+    private ParsedTransaction parseLine(String line, Map<String, Integer> occurrences) {
         Matcher matcher = primeiraOcorrencia(line);
         if (matcher == null) return null;
         String date = matcher.group(1);
@@ -88,12 +91,30 @@ public class TxtParser implements StatementParserStrategy {
             return null;
         }
         return ParsedTransaction.builder()
-                .externalId("TXT-" + seq + "-" + date)
+                .externalId(rowId("TXT", parsedDate, value, desc, occurrences))
                 .type(value.signum() >= 0 ? "CREDIT" : "DEBIT")
                 .amount(value)
                 .description(desc)
                 .date(parsedDate)
                 .build();
+    }
+
+    /**
+     * Id de uma linha que o banco não identificou: dia, valor, descrição e a
+     * n-ésima ocorrência dessa trinca no arquivo, na mesma receita do CSV. A
+     * posição da linha não entra: com ela, outra compra na mesma linha e data
+     * de um segundo arquivo passava por já importada e se perdia.
+     *
+     * @param occurrences contagem do arquivo em leitura, um mapa novo por arquivo
+     */
+    static String rowId(String prefix, OffsetDateTime date, BigDecimal amount, String description,
+                        Map<String, Integer> occurrences) {
+        String text = description.strip().toLowerCase(Locale.ROOT);
+        String key = prefix + "-" + date.toLocalDate().format(DateTimeFormatter.BASIC_ISO_DATE)
+                + "-" + amount.stripTrailingZeros().toPlainString()
+                + "-" + Integer.toHexString(text.hashCode());
+        int occurrence = occurrences.merge(key, 1, Integer::sum) - 1;
+        return key + "-" + occurrence;
     }
 
     /**
