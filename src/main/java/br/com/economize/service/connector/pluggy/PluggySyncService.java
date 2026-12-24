@@ -466,11 +466,16 @@ public class PluggySyncService {
     /**
      * A moeda da compra, quando o lançamento foi convertido dela para a moeda
      * da conta; nulo quando não houve conversão ou a moeda não é legível.
+     *
+     * <p>Sem a moeda da conta não há com o que comparar a do lançamento: só o
+     * valor convertido diferente prova que houve conversão.
      */
     private static String originalCurrency(Map<String, Object> tx, BigDecimal original, String accountCurrency) {
         String currency = text(tx.get("currencyCode"));
-        if (currency == null || original.signum() == 0
-                || convertedOrNull(tx.get("amountInAccountCurrency")) == null) return null;
+        BigDecimal converted = convertedOrNull(tx.get("amountInAccountCurrency"));
+        if (currency == null || original.signum() == 0 || converted == null) return null;
+        if (accountCurrency == null
+                && converted.abs().compareTo(atColumnScale(original).abs()) == 0) return null;
         currency = currency.toUpperCase(Locale.ROOT);
         return CURRENCY_CODE.matcher(currency).matches() && !currency.equalsIgnoreCase(accountCurrency)
                 ? currency : null;
@@ -553,10 +558,10 @@ public class PluggySyncService {
      * id externo, casamento exato e só então a aproximação por dia e valor.
      */
     private List<ParsedTransaction> matchEarlierAmounts(User user, List<ParsedTransaction> parsed) {
-        List<LocalDate> days = parsed.stream()
-                .filter(tx -> tx.getOriginalAmount() != null)
-                .map(tx -> utcDay(tx.getDate())).sorted().toList();
-        if (days.isEmpty()) return parsed;
+        if (parsed.stream().allMatch(tx -> tx.getOriginalAmount() == null)) return parsed;
+        // a janela é a da importação, e não só a das convertidas: o lançamento já
+        // conhecido pelo id pode estar gravado em outro dia do lote
+        List<LocalDate> days = parsed.stream().map(tx -> utcDay(tx.getDate())).sorted().toList();
         List<BankTransaction> stored = bankTransactionRepository
                 .findAllByUserIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(user.getId(),
                         days.get(0).atStartOfDay().atOffset(ZoneOffset.UTC),
@@ -576,9 +581,11 @@ public class PluggySyncService {
 
         pending.values().removeIf(tx -> take(available, tx,
                 row -> sameAmount(row, tx) && sameDescription(row, tx)) != null);
-        pending.values().removeIf(tx -> tx.getOriginalAmount() == null);
         pending.values().removeIf(tx -> take(available, tx,
                 row -> sameAmount(row, tx) && sameOrNoAccount(row, tx)) != null);
+        // só depois das duas passadas: na importação a compra sem valor original
+        // também consome linhas, e a que ela leva não sobra para a convertida
+        pending.values().removeIf(tx -> tx.getOriginalAmount() == null);
         if (pending.isEmpty()) return parsed;
 
         // Revincular um banco pode criar uma conta nova: a linha da mesma compra

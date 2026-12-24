@@ -503,6 +503,70 @@ class PluggySyncDedupeTest {
         assertThat(savedRows()).isEmpty();
     }
 
+    @Test
+    @DisplayName("a compra nacional consome antes a linha que a importação lhe daria: a estrangeira não entra de novo")
+    void domesticPurchaseConsumesItsRowBeforeTheForeignOne() {
+        cardOnlySync(List.of(domesticPurchase(), foreignPurchase("new")));
+        storedWindow(rowWithoutAccount(), rowBeforeTheConversion());
+
+        PluggySyncService.SyncResult sync = service.sync(EMAIL, 90);
+
+        assertThat(savedRows()).isEmpty();
+        assertThat(sync.result().reconciled()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("na ordem inversa a estrangeira consome a linha sem conta, como na importação: só a nacional entra")
+    void foreignPurchaseFirstConsumesTheRowLikeTheImport() {
+        cardOnlySync(List.of(foreignPurchase("new"), domesticPurchase()));
+        storedWindow(rowWithoutAccount(), rowBeforeTheConversion());
+
+        PluggySyncService.SyncResult sync = service.sync(EMAIL, 90);
+
+        assertThat(sync.result().reconciled()).isEqualTo(1);
+        assertThat(savedRows()).singleElement()
+                .satisfies(tx -> assertThat(tx.getTransactionId()).isEqualTo("PLUGGY-nacional"));
+    }
+
+    @Test
+    @DisplayName("lançamento já gravado pelo id em outro dia não consome a linha da compra convertida")
+    void knownEntryStoredOnAnotherDayDoesNotUseTheRow() {
+        // o provedor mudou a data da nacional: a importação a reconhece pelo id
+        cardOnlySync(List.of(domesticPurchase(), foreignPurchase("new"),
+                Map.of("id", "outra", "amount", "55.00", "date", "2026-08-12", "description", "PADARIA NOVA"),
+                Map.of("id", "ultima", "amount", "7.00", "date", "2026-08-20", "description", "FARMACIA")));
+        BankTransaction nacional = existing("PLUGGY-nacional", "LOJA LOCAL", "-55.00", LocalDate.of(2026, 8, 20));
+        BankTransaction daEstrangeira = rowWithoutAccount();
+        when(bankTransactionRepository
+                .findAllByUserIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(
+                        eq(user.getId()), any(OffsetDateTime.class), any(OffsetDateTime.class)))
+                .thenAnswer(inv -> java.util.stream.Stream.of(nacional, daEstrangeira, rowBeforeTheConversion())
+                        .filter(tx -> !tx.getDate().isBefore(inv.getArgument(1))
+                                && tx.getDate().isBefore(inv.getArgument(2)))
+                        .toList());
+
+        service.sync(EMAIL, 90);
+
+        // a linha sem conta é da estrangeira, e não sobra para engolir a outra
+        assertThat(savedRows()).extracting(BankTransaction::getTransactionId)
+                .containsExactly("PLUGGY-outra", "PLUGGY-ultima");
+    }
+
+    private static Map<String, Object> domesticPurchase() {
+        return Map.of("id", "nacional", "amount", "55.00", "date", "2026-08-12", "description", "LOJA LOCAL");
+    }
+
+    private BankTransaction rowWithoutAccount() {
+        return existing("OFX-1", "COMPRA CARTAO", "-55.00", LocalDate.of(2026, 8, 12));
+    }
+
+    /** A compra estrangeira do cartão, gravada pelo valor na moeda dela. */
+    private BankTransaction rowBeforeTheConversion() {
+        BankTransaction row = existing("PLUGGY-old", "LOJA EXEMPLO", "-10.00", LocalDate.of(2026, 8, 12));
+        row.setAccountId(accountIds.computeIfAbsent("acc-card", k -> UUID.randomUUID()));
+        return row;
+    }
+
     /** Outra conta do usuário, vinculada ou não a uma conexão. */
     private UUID otherAccount(boolean linked) {
         ConnectorAccount conta = ConnectorAccount.builder().id(UUID.randomUUID()).user(user)

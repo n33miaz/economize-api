@@ -4,6 +4,7 @@ import br.com.economize.model.BankTransaction;
 import br.com.economize.model.User;
 import br.com.economize.service.DuplicateTransactionService;
 import br.com.economize.service.InternalTransferService;
+import br.com.economize.service.RefundReconciliationService;
 import br.com.economize.service.family.FamilyTransferService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -11,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.boot.test.autoconfigure.orm.jpa.TestEntityManager;
+import org.springframework.context.annotation.Import;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
@@ -38,6 +40,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * o ensaio com {@code ddl-auto=validate} contra Postgres real.
  */
 @DataJpaTest
+@Import(RefundReconciliationService.class)
 @DisplayName("BankTransactionRepository contra banco (EC-117)")
 class BankTransactionRepositoryTest {
 
@@ -49,6 +52,10 @@ class BankTransactionRepositoryTest {
 
     @Autowired
     private UserRepository userRepository;
+
+    /** O desfazer do estorno encadeia as consultas daqui (ver "o desfazer do estorno"). */
+    @Autowired
+    private RefundReconciliationService refundService;
 
     /**
      * Só para LER de volta o que um {@code @Modifying} escreveu. Update em
@@ -353,7 +360,7 @@ class BankTransactionRepositoryTest {
         BankTransaction daPassadaA = creditoLigado(compra, "60.00");
         BankTransaction daPassadaB = creditoLigado(compra, "40.00");
 
-        repository.releaseRefunds(dono.getId(), List.of(compra.getId(), daPassadaB.getId()));
+        refundService.release(dono.getId(), List.of(compra.getId(), daPassadaB.getId()));
         em.clear();
 
         // Zerar o abate devolvia a despesa a 100 com o crédito da A ainda
@@ -367,7 +374,7 @@ class BankTransactionRepositoryTest {
         assertThat(lida(daPassadaA).getRefundOfId()).isEqualTo(compra.getId());
 
         // E desfeita também a A, a compra volta ao valor cheio
-        repository.releaseRefunds(dono.getId(), List.of(compra.getId(), daPassadaA.getId()));
+        refundService.release(dono.getId(), List.of(compra.getId(), daPassadaA.getId()));
         em.clear();
         assertThat(lida(compra).getRefundedAmount()).isEqualByComparingTo("0.00");
         assertThat(lida(daPassadaA).isRefunded()).isFalse();
@@ -381,7 +388,7 @@ class BankTransactionRepositoryTest {
         repository.saveAndFlush(compra);
         BankTransaction credito = creditoLigado(compra, "100.00");
 
-        repository.releaseRefunds(dono.getId(), List.of(compra.getId(), credito.getId()));
+        refundService.release(dono.getId(), List.of(compra.getId(), credito.getId()));
         em.clear();
 
         assertThat(lida(compra).isRefunded()).isFalse();
@@ -401,7 +408,7 @@ class BankTransactionRepositoryTest {
         BankTransaction parcialDaB = creditoLigado(compra, "60.00");
         BankTransaction inteiroDaA = creditoLigado(compra, "100.00");
 
-        repository.releaseRefunds(dono.getId(), List.of(compra.getId(), parcialDaB.getId()));
+        refundService.release(dono.getId(), List.of(compra.getId(), parcialDaB.getId()));
         em.clear();
 
         assertThat(lida(compra).isRefunded()).isTrue();
@@ -419,7 +426,7 @@ class BankTransactionRepositoryTest {
         BankTransaction parcialDaB = creditoLigado(compra, "60.00");
         BankTransaction inteiroDaA = creditoLigado(compra, "100.00");
 
-        repository.releaseRefunds(dono.getId(), List.of(compra.getId(), inteiroDaA.getId()));
+        refundService.release(dono.getId(), List.of(compra.getId(), inteiroDaA.getId()));
         em.clear();
 
         assertThat(lida(compra).isRefunded()).isFalse();
@@ -437,7 +444,7 @@ class BankTransactionRepositoryTest {
         creditoLigado(compra, "60.00");
         BankTransaction terceiro = creditoLigado(compra, "10.00");
 
-        repository.releaseRefunds(dono.getId(), List.of(compra.getId(), terceiro.getId()));
+        refundService.release(dono.getId(), List.of(compra.getId(), terceiro.getId()));
         em.clear();
 
         // Ficaram 120 ligados; a compra vale 100
@@ -451,7 +458,7 @@ class BankTransactionRepositoryTest {
         creditoLigado(compra, "60.00");
         BankTransaction daPassada = creditoLigado(compra, "40.00");
 
-        repository.releaseRefunds(dono.getId(), List.of(daPassada.getId()));
+        refundService.release(dono.getId(), List.of(daPassada.getId()));
         em.clear();
 
         assertThat(lida(compra).getRefundedAmount()).isEqualByComparingTo("60.00");
@@ -468,7 +475,7 @@ class BankTransactionRepositoryTest {
         creditoAlheio.setRefundOfId(alheia.getId());
         repository.saveAndFlush(creditoAlheio);
 
-        repository.releaseRefunds(dono.getId(), List.of(alheia.getId(), creditoAlheio.getId()));
+        refundService.release(dono.getId(), List.of(alheia.getId(), creditoAlheio.getId()));
         em.clear();
 
         assertThat(lida(alheia).getRefundedAmount()).isEqualByComparingTo("60.00");

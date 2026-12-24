@@ -49,6 +49,7 @@ public class WatchmanService {
     private final SweepRunRepository sweepRunRepository;
     private final BankTransactionRepository bankTransactionRepository;
     private final UserRepository userRepository;
+    private final RefundReconciliationService refundService;
 
     /**
      * Registra o que uma passada fez.
@@ -124,8 +125,8 @@ public class WatchmanService {
                         bankTransactionRepository.clearFamilyTransfer(user.getId(), ids);
                 case DUPLICATE -> bankTransactionRepository.clearIgnored(user.getId(), ids);
                 // O estorno não se solta em bloco: o abate da compra é a soma de
-                // várias passadas, e só o desta sai (ver releaseRefunds)
-                case REFUND -> bankTransactionRepository.releaseRefunds(user.getId(), ids);
+                // várias passadas, e só o desta sai (ver release)
+                case REFUND -> refundService.release(user.getId(), ids);
                 default -> throw new IllegalStateException("Vigia sem desfazer: " + run.getKind());
             }
         }

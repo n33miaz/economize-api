@@ -16,6 +16,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -24,6 +25,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 /**
  * A compra que foi estornada para de contar — sem sumir do extrato.
@@ -218,12 +220,7 @@ public class RefundReconciliationService {
                 // voltaria a ser pareado e relatado a cada passada.
                 List<BankTransaction> ligados =
                         devolucoes.computeIfAbsent(compra.getId(), k -> new ArrayList<>());
-                BigDecimal parte = comparacao.parte();
-                // Com este crédito voltou o original inteiro: nada da compra
-                // continua contando, nem a sobra do arredondamento das frações
-                if (comparacao.pelosOriginais() && completaOOriginal(credito, compra, ligados)) {
-                    parte = parte.max(resta);
-                }
+                BigDecimal parte = parteDevolvida(credito, compra, ligados, resta);
                 BigDecimal abate = parte.min(resta);
                 BigDecimal excedente = parte.subtract(abate);
                 if (excedente.signum() > 0) {
@@ -358,12 +355,69 @@ public class RefundReconciliationService {
                 credito.getId(), credito.getAmount(), devolvido, compra.getId(), diferenca, user.getId());
     }
 
+    /**
+     * Desfaz o que uma passada marcou: solta os créditos dela e recalcula as
+     * compras a partir dos créditos que CONTINUAM ligados.
+     *
+     * <p>O abate de uma compra é a soma de várias passadas, e não um número que
+     * se guarda e se apaga: compra de 100 com 60 abatidos na passada A e 40 na
+     * B, desfeita só a B, continua com os 60 da A. Para cada compra tocada:
+     * <ul>
+     *   <li>o abate vira o que os créditos ainda ligados devolvem dela, pela
+     *       MESMA conta da varredura ({@link #devolvidoPor});</li>
+     *   <li>a marca de estorno INTEIRO só se mantém se eles ainda devolvem a
+     *       compra toda. Sem isso ela volta a contar, pelo líquido. A marca
+     *       nunca é criada aqui.</li>
+     * </ul>
+     *
+     * <p>Roda na transação de quem chama (o desfazer do vigia): soltar o
+     * crédito sem refazer a compra o deixaria fora das duas contas. As leituras
+     * são três, quantos forem os créditos; as escritas, uma por abate diferente.
+     *
+     * @param ids as linhas que a passada tocou — créditos e compras
+     */
+    @Transactional
+    public void release(UUID userId, Collection<UUID> ids) {
+        if (ids == null || ids.isEmpty()) return;
+        // As compras apontadas pelos créditos têm de ser lidas ANTES de soltar
+        // o vínculo: depois, não há mais como chegar nelas. A passada grava as
+        // duas pontas, então elas já costumam estar em `ids`; isto cobre a
+        // passada antiga que só gravou o crédito
+        Set<UUID> tocadas = new HashSet<>(ids);
+        tocadas.addAll(bankTransactionRepository.findRefundTargets(userId, ids));
+        bankTransactionRepository.releaseRefundCredits(userId, ids);
+
+        List<BankTransaction> compras = bankTransactionRepository.findPurchases(userId, tocadas);
+        if (compras.isEmpty()) return;
+        Map<UUID, List<BankTransaction>> ligados = new HashMap<>();
+        for (BankTransactionRepository.LinkedRefund ligado : bankTransactionRepository
+                .findLinkedRefunds(userId, compras.stream().map(BankTransaction::getId).toList())) {
+            ligados.computeIfAbsent(ligado.getPurchaseId(), k -> new ArrayList<>()).add(ligado.getCredit());
+        }
+
+        List<UUID> inteiras = new ArrayList<>();
+        Map<BigDecimal, List<UUID>> porAbate = new HashMap<>();
+        for (BankTransaction compra : compras) {
+            BigDecimal devolvido = devolvidoPor(ligados.getOrDefault(compra.getId(), List.of()), compra);
+            if (devolvido.compareTo(compra.getAmount().abs()) >= 0) {
+                inteiras.add(compra.getId());
+            } else {
+                porAbate.computeIfAbsent(devolvido.stripTrailingZeros(), k -> new ArrayList<>())
+                        .add(compra.getId());
+            }
+        }
+        if (!inteiras.isEmpty()) bankTransactionRepository.keepFullyRefunded(userId, inteiras);
+        porAbate.forEach((abate, daquele) ->
+                bankTransactionRepository.setPartiallyRefunded(userId, daquele, abate));
+    }
+
     /** O que um crédito é de uma compra. */
     private enum Relacao { INTEIRO, PARCIAL, OUTRA_COMPRA }
 
     /**
      * @param parte          quanto da compra o crédito devolve, na moeda da conta
-     *                       e antes do teto; zero quando ele é de outra compra
+     *                       e antes do teto: passa do valor dela se o crédito é
+     *                       maior, e é zero se os dois são de moedas diferentes
      * @param pelosOriginais a resposta veio dos valores originais, e não dos
      *                       convertidos
      */
@@ -397,8 +451,8 @@ public class RefundReconciliationService {
         BigDecimal devolvido = pelosOriginais ? credito.getOriginalAmount().abs() : credito.getAmount();
         BigDecimal total = pelosOriginais ? compra.getOriginalAmount().abs() : valorDaCompra;
         int comparacao = devolvido.compareTo(total);
-        if (comparacao > 0) return new Comparacao(Relacao.OUTRA_COMPRA, BigDecimal.ZERO, pelosOriginais);
-        Relacao relacao = comparacao == 0 ? Relacao.INTEIRO : Relacao.PARCIAL;
+        Relacao relacao = comparacao > 0 ? Relacao.OUTRA_COMPRA
+                : comparacao == 0 ? Relacao.INTEIRO : Relacao.PARCIAL;
         if (!pelosOriginais) return new Comparacao(relacao, devolvido, false);
         BigDecimal parte = comparacao == 0 ? valorDaCompra
                 : valorDaCompra.multiply(devolvido).divide(total, CASAS_DO_VALOR, RoundingMode.DOWN);
@@ -411,13 +465,41 @@ public class RefundReconciliationService {
                 && tx.getOriginalCurrency() != null;
     }
 
+    /**
+     * Quanto da compra volta com este crédito, antes do teto do que resta. É o
+     * passo que a varredura dá a cada crédito e que {@link #devolvidoPor}
+     * repete para todos os ligados.
+     *
+     * <p>O crédito que completa o valor original leva tudo o que resta: nada da
+     * compra continua contando, nem a sobra do arredondamento das frações.
+     *
+     * @param anteriores os créditos já ligados à compra, sem este
+     */
+    private static BigDecimal parteDevolvida(BankTransaction credito, BankTransaction compra,
+                                             List<BankTransaction> anteriores, BigDecimal resta) {
+        Comparacao comparacao = compara(credito, compra);
+        return comparacao.pelosOriginais() && completaOOriginal(credito, compra, anteriores)
+                ? comparacao.parte().max(resta) : comparacao.parte();
+    }
+
+    /** Quanto da compra estes créditos devolvem juntos, com o teto do valor dela. */
+    private static BigDecimal devolvidoPor(List<BankTransaction> creditos, BankTransaction compra) {
+        BigDecimal valor = compra.getAmount().abs();
+        BigDecimal resta = valor;
+        for (int i = 0; i < creditos.size() && resta.signum() > 0; i++) {
+            resta = resta.subtract(parteDevolvida(creditos.get(i), compra, creditos.subList(0, i), resta))
+                    .max(BigDecimal.ZERO);
+        }
+        return valor.subtract(resta);
+    }
+
     /** Este crédito, somado aos já ligados à compra, devolve o valor original dela inteiro? */
     private static boolean completaOOriginal(BankTransaction credito, BankTransaction compra,
                                              List<BankTransaction> ligados) {
-        BigDecimal devolvido = ligados.stream()
+        BigDecimal devolvido = Stream.concat(ligados.stream(), Stream.of(credito))
                 .filter(tx -> temOriginal(tx) && tx.getOriginalCurrency().equals(compra.getOriginalCurrency()))
                 .map(tx -> tx.getOriginalAmount().abs())
-                .reduce(credito.getOriginalAmount().abs(), BigDecimal::add);
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
         return devolvido.compareTo(compra.getOriginalAmount().abs()) >= 0;
     }
 
