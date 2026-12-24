@@ -2,6 +2,8 @@ package br.com.economize.service.statement.parser;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -81,6 +83,61 @@ class TxtParserTest {
     void valorSemCentavos() {
         assertThat(ler("05/03/2026   PIX RECEBIDO   500").get(0).getAmount())
                 .isEqualByComparingTo("500");
+    }
+
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource(delimiter = '|', value = {
+            "-1234,56     | -1234.56",
+            "1234,56      | 1234.56",
+            "12345,6      | 12345.6",
+            "-1.234,56    | -1234.56",
+            "1.234.567,89 | 1234567.89",
+            "10,00        | 10.00",
+            "R$ 1234,56   | 1234.56",
+            "-R$1234,56   | -1234.56",
+            "1234         | 1234"
+    })
+    @DisplayName("O valor é lido inteiro, com ou sem separador de milhar")
+    void valorLidoInteiro(String escrito, String esperado) {
+        assertThat(ler("05/03/2026   MERCADO   " + escrito)).singleElement().satisfies(tx -> {
+            assertThat(tx.getAmount()).isEqualByComparingTo(esperado);
+            assertThat(tx.getDescription()).isEqualTo("MERCADO");
+        });
+    }
+
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource(delimiter = '|', value = {
+            "-1234,56   8765,43 | -1234.56",
+            "-150,75 1.234,56   | -150.75",
+            "500 1234,56        | 500"
+    })
+    @DisplayName("A coluna de saldo depois do valor não entra nele")
+    void saldoAoLadoNaoEntraNoValor(String colunas, String esperado) {
+        assertThat(ler("05/03/2026   MERCADO   " + colunas).get(0).getAmount())
+                .isEqualByComparingTo(esperado);
+    }
+
+    @Test
+    @DisplayName("Linha digitável na descrição não é valor")
+    void corridaLongaDeDigitosNaoEValor() {
+        assertThat(ler("05/03/2026   BOLETO " + "1234567890".repeat(4) + "   -150,00"))
+                .singleElement().satisfies(tx -> {
+                    assertThat(tx.getAmount()).isEqualByComparingTo("-150.00");
+                    assertThat(tx.getDescription()).isEqualTo("BOLETO " + "1234567890".repeat(4));
+                });
+    }
+
+    @Test
+    @DisplayName("Linha que já era lida certa mantém o mesmo id")
+    void idDeLinhaJaLidaCertaNaoMuda() {
+        assertThat(ler("""
+                05/03/2026   MERCADO   -150,75
+                05/03/2026   MERCADO   R$ 1.234,56
+                05/03/2026   MERCADO   500
+                """)).extracting(ParsedTransaction::getExternalId).containsExactly(
+                "TXT-20260305--150.75-38d5a243-0",
+                "TXT-20260305-1234.56-38d5a243-0",
+                "TXT-20260305-500-38d5a243-0");
     }
 
     @Test
