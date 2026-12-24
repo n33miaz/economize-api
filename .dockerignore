@@ -1,0 +1,7 @@
+# A imagem recebe só o que o build lê. Arquivo novo na raiz fica de fora até
+# entrar nesta lista.
+*
+!pom.xml
+!src
+# Os testes rodam na CI, e o jar é o mesmo sem eles
+src/test
