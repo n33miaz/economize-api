@@ -54,6 +54,7 @@ export PGHOST=... PGPORT=5432 PGUSER=... PGDATABASE=postgres
 read -rs PGPASSWORD && export PGPASSWORD   # não fica no histórico
 export BACKUP_RECIPIENT=age1...
 export BACKUP_DIR=/caminho/privado
+export BACKUP_LABEL=producao               # opcional; o padrão é o nome do banco
 scripts/backup/backup
 ```
 
@@ -63,6 +64,10 @@ scripts/backup/backup
   baixe o do painel e use `PGSSLMODE=verify-full` com `PGSSLROOTCERT`.
 - O dump vai direto para o `age`: nada em claro toca o disco. Se algo falha no
   meio, nenhum arquivo fica com nome de cópia.
+- O arquivo se chama `economize-db-RÓTULO-AAAAMMDDTHHMMSSZ.dump.age`. O rótulo
+  só aceita `a-z`, `0-9` e hífen; no nome do banco, maiúscula vira minúscula e
+  outro caractere vira hífen. Todo projeto do Supabase usa o banco `postgres`:
+  com mais de um na mesma pasta, dê um `BACKUP_LABEL` a cada um.
 - A saída traz o SHA-256: compare depois de enviar para outro lugar.
 
 Entram o esquema `public` inteiro (com `flyway_schema_history`) e a extensão
@@ -75,8 +80,9 @@ use outra extensão tem de incluí-la em `scripts/backup/backup`.
 `BACKUP_DIR` tem de ser privado e estar em outro provedor ou máquina que não o
 do banco; um disco externo ou um bucket privado servem. **Nunca neste
 repositório**, nem em artefato ou release dele: ele é público, e uma cópia
-publicada continua com quem a baixou. O `backup` recusa pasta dentro de um
-repositório git.
+publicada continua com quem a baixou. O `backup` só aceita a
+pasta quando o git diz que ela não está num repositório; com qualquer outra
+resposta, recusa e mostra o que o git disse.
 
 ## Retenção
 
@@ -87,8 +93,12 @@ scripts/backup/rotate --daily 14 --weekly 8    # outra retenção
 ```
 
 O padrão guarda a cópia mais nova de cada um dos últimos 7 dias com cópia e de
-cada uma das últimas 4 semanas com cópia. Só toca em arquivo comum chamado
-`economize-db-AAAAMMDDTHHMMSSZ.dump.age`, direto em `BACKUP_DIR`.
+cada uma das últimas 4 semanas com cópia, **para cada rótulo**. Só toca em
+arquivo comum com o nome que o `backup` dá, direto em `BACKUP_DIR`.
+
+Cópias com o nome antigo, sem rótulo (`economize-db-AAAAMMDDTHHMMSSZ.dump.age`),
+continuam restaurando e contam como um grupo à parte. Como esse grupo não recebe
+cópia nova, as últimas dele ficam até serem removidas à mão.
 
 ## Restaurar
 
@@ -96,7 +106,7 @@ cada uma das últimas 4 semanas com cópia. Só toca em arquivo comum chamado
 export PGHOST=... PGPORT=5432 PGUSER=... PGDATABASE=...   # o banco NOVO
 read -rs PGPASSWORD && export PGPASSWORD
 export BACKUP_IDENTITY_FILE=/caminho/economize-backup.key
-scripts/backup/restore /caminho/economize-db-20260101T030000Z.dump.age
+scripts/backup/restore /caminho/economize-db-producao-20260101T030000Z.dump.age
 ```
 
 - O destino tem de estar vazio. Com tabela, visão ou sequência em qualquer
