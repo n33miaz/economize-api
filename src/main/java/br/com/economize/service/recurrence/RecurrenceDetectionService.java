@@ -597,19 +597,10 @@ public class RecurrenceDetectionService {
         // cobre um ano de cobrança mensal ou um trimestre de semanal, que é o
         // horizonte em que o comportamento atual se estabelece; série curta usa
         // tudo o que tem, como antes.
-        List<LocalDate> days = allDays.size() > RECENT_INTERVALS + 1
-                ? allDays.subList(allDays.size() - RECENT_INTERVALS - 1, allDays.size())
-                : allDays;
-        List<Long> gaps = new ArrayList<>();
-        for (int i = 1; i < days.size(); i++) {
-            gaps.add(ChronoUnit.DAYS.between(days.get(i - 1), days.get(i)));
-        }
+        List<LocalDate> days = recentDays(allDays);
 
         RecurringSeries.Cadence hint = corroboratedHint(sorted, extractions);
-        RecurringSeries.Cadence cadence = hint != null ? hint : classifyCadence(gaps);
-        if (cadence == RecurringSeries.Cadence.IRREGULAR && mensalPelosMeses(days)) {
-            cadence = RecurringSeries.Cadence.MONTHLY;
-        }
+        RecurringSeries.Cadence cadence = hint != null ? hint : cadenceOf(days);
 
         Short anchorDay = null;
         Short dayTolerance = null;
@@ -670,6 +661,25 @@ public class RecurrenceDetectionService {
                 dominantCategory(sorted));
     }
 
+    /** Os dias que decidem o ritmo, de uma lista em ordem e sem repetição. */
+    static List<LocalDate> recentDays(List<LocalDate> days) {
+        return days.size() > RECENT_INTERVALS + 1
+                ? days.subList(days.size() - RECENT_INTERVALS - 1, days.size())
+                : days;
+    }
+
+    /** A cadência que os intervalos entre os dias mostram, em ordem e sem repetição. */
+    static RecurringSeries.Cadence cadenceOf(List<LocalDate> days) {
+        List<Long> gaps = new ArrayList<>();
+        for (int i = 1; i < days.size(); i++) {
+            gaps.add(ChronoUnit.DAYS.between(days.get(i - 1), days.get(i)));
+        }
+        RecurringSeries.Cadence cadence = classifyCadence(gaps);
+        return cadence == RecurringSeries.Cadence.IRREGULAR && mensalPelosMeses(days)
+                ? RecurringSeries.Cadence.MONTHLY
+                : cadence;
+    }
+
     /**
      * A dica de cadência do descritivo ("Mensal"/"Trimestral") só manda quando
      * ela é a regra do grupo, não a exceção. A regra original — a dica da
@@ -707,7 +717,7 @@ public class RecurrenceDetectionService {
      * sem buraco, e no máximo uma ocorrência e meia por mês — esse teto é o que
      * impede a padaria de três visitas por mês de virar "conta mensal".
      */
-    private boolean mensalPelosMeses(List<LocalDate> days) {
+    private static boolean mensalPelosMeses(List<LocalDate> days) {
         List<YearMonth> meses = days.stream().map(YearMonth::from).distinct().sorted().toList();
         if (meses.size() < 3) return false;
         for (int i = 1; i < meses.size(); i++) {
@@ -716,7 +726,7 @@ public class RecurrenceDetectionService {
         return days.size() * 2 <= meses.size() * 3;
     }
 
-    private RecurringSeries.Cadence classifyCadence(List<Long> gaps) {
+    private static RecurringSeries.Cadence classifyCadence(List<Long> gaps) {
         if (gaps.isEmpty()) return RecurringSeries.Cadence.IRREGULAR;
         if (gaps.size() == 2) {
             // Com só dois intervalos a "mediana" superior era o MAIOR gap: um
@@ -739,14 +749,14 @@ public class RecurrenceDetectionService {
     }
 
     /** Faixa de cadência de um único intervalo; null quando não cai em nenhuma. */
-    private RecurringSeries.Cadence cadenceBand(long gap) {
+    private static RecurringSeries.Cadence cadenceBand(long gap) {
         if (gap >= 26 && gap <= 35) return RecurringSeries.Cadence.MONTHLY;
         if (gap >= 5 && gap <= 9) return RecurringSeries.Cadence.WEEKLY;
         if (gap >= 80 && gap <= 100) return RecurringSeries.Cadence.QUARTERLY;
         return null;
     }
 
-    private int cycleDays(RecurringSeries.Cadence cadence) {
+    private static int cycleDays(RecurringSeries.Cadence cadence) {
         return switch (cadence) {
             case WEEKLY -> 7;
             case MONTHLY -> 31;
@@ -760,7 +770,7 @@ public class RecurrenceDetectionService {
      * dia 02 do mês seguinte continua a ~2 dias da âncora, não a ~28. Escolhe o
      * dia (1..31) que minimiza a soma das distâncias circulares.
      */
-    private int circularAnchor(List<LocalDate> days) {
+    static int circularAnchor(List<LocalDate> days) {
         int bestAnchor = 1;
         int bestSum = Integer.MAX_VALUE;
         for (int candidate = 1; candidate <= MONTH_CYCLE; candidate++) {
@@ -776,7 +786,7 @@ public class RecurrenceDetectionService {
         return bestAnchor;
     }
 
-    private int circularDistance(int a, int b) {
+    private static int circularDistance(int a, int b) {
         int diff = Math.abs(a - b);
         return Math.min(diff, MONTH_CYCLE - diff);
     }

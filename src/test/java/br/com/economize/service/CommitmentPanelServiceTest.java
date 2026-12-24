@@ -33,6 +33,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 
@@ -77,6 +78,8 @@ class CommitmentPanelServiceTest {
     private RecurrenceDetectionService detection;
     @Autowired
     private RecurringSeriesService recurringSeriesService;
+    @Autowired
+    private RecurringDebtResolver recurringDebtResolver;
     @Autowired
     private RecurringSeriesRepository seriesRepository;
     @Autowired
@@ -524,6 +527,177 @@ class CommitmentPanelServiceTest {
     }
 
     // ------------------------------------------------------------------
+    // cada dívida com o seu ritmo
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("Dois contratos em dias próximos: cada um cobra uma vez por mês")
+    void doisContratosEmDiasProximos() {
+        mensalNumerada("Financiamento veiculo %d/48", 12, "2026-11-05", "500.00", "500.00", "500.00");
+        mensalNumerada("Financiamento veiculo %d/60", 9, "2026-11-10", "350.00", "350.00", "350.00");
+
+        assertThat(cadencia()).isEqualTo(RecurringSeries.Cadence.WEEKLY);
+        assertThat(dividas(painel(4))).containsExactly("0.00", "850.00", "850.00", "850.00");
+    }
+
+    @Test
+    @DisplayName("Os mesmos contratos com oito meses de histórico não somem do painel")
+    void doisContratosComHistoricoLongo() {
+        mensalNumerada("Financiamento veiculo %d/48", 12, "2026-11-05", vezes(8, "500.00"));
+        mensalNumerada("Financiamento veiculo %d/60", 9, "2026-11-10", vezes(8, "350.00"));
+
+        assertThat(cadencia()).isEqualTo(RecurringSeries.Cadence.IRREGULAR);
+        assertThat(dividas(painel(4))).containsExactly("0.00", "850.00", "850.00", "850.00");
+    }
+
+    @Test
+    @DisplayName("Contratos em quinzenas diferentes: cada vencimento no seu dia")
+    void doisContratosEmQuinzenas() {
+        mensalNumerada("Financiamento veiculo %d/48", 12, "2026-11-05", vezes(6, "500.00"));
+        mensalNumerada("Financiamento veiculo %d/60", 9, "2026-10-20", vezes(6, "350.00"));
+
+        assertThat(cadencia()).isEqualTo(RecurringSeries.Cadence.IRREGULAR);
+        assertThat(dividas(painel(4))).containsExactly("350.00", "850.00", "850.00", "850.00");
+    }
+
+    @Test
+    @DisplayName("Compras toda semana na loja não tornam a parcela semanal")
+    void comprasSemanaisNaLojaDaParcela() {
+        mensalNumerada("Loja Xpto - Parcela %d/48", 12, "2026-11-10", "500.00", "500.00", "500.00");
+        semanal("Loja Xpto", "2026-11-12", 9, "50.00");
+
+        assertThat(cadencia()).isEqualTo(RecurringSeries.Cadence.WEEKLY);
+        assertThat(dividas(painel(4))).containsExactly("0.00", "500.00", "500.00", "500.00");
+    }
+
+    @Test
+    @DisplayName("Contratos no mesmo dia: a série já era mensal")
+    void doisContratosNoMesmoDia() {
+        mensalNumerada("Financiamento veiculo %d/48", 12, "2026-11-10", "500.00", "500.00", "500.00");
+        mensalNumerada("Financiamento veiculo %d/60", 9, "2026-11-10", "350.00", "350.00", "350.00");
+
+        assertThat(cadencia()).isEqualTo(RecurringSeries.Cadence.MONTHLY);
+        assertThat(dividas(painel(4))).containsExactly("0.00", "850.00", "850.00", "850.00");
+    }
+
+    @Test
+    @DisplayName("Compras toda semana na loja não tornam semanal a dívida sem número")
+    void comprasSemanaisNaLojaDaDividaSemNumero() {
+        mensal("Loja Supermoveis prestacao", "2026-11-10", "500.00", "500.00", "500.00");
+        semanal("Loja Supermoveis", "2026-11-12", 9, "50.00");
+
+        assertThat(cadencia()).isEqualTo(RecurringSeries.Cadence.WEEKLY);
+        assertThat(dividas(painel(4))).containsExactly("0.00", "500.00", "500.00", "500.00");
+    }
+
+    @Test
+    @DisplayName("Compras semanais estornadas também não mudam o ritmo da parcela")
+    void comprasSemanaisEstornadas() {
+        mensalNumerada("Loja Xpto - Parcela %d/48", 12, "2026-11-10", "500.00", "500.00", "500.00");
+        semanal("Loja Xpto", "2026-11-12", 9, "50.00");
+        transactionRepository.findAllByUserIdOrderByDateDesc(user.getId()).stream()
+                .filter(tx -> tx.getDescription().equals("Loja Xpto"))
+                .forEach(tx -> tx.setRefunded(true));
+
+        assertThat(dividas(painel(4))).containsExactly("0.00", "500.00", "500.00", "500.00");
+    }
+
+    @Test
+    @DisplayName("Uma só cobrança da dívida entre compras semanais vence no mês seguinte")
+    void umaCobrancaEntreComprasSemanais() {
+        semanal("Loja Xpto", "2026-11-12", 9, "50.00");
+        gasto("Loja Xpto parcela", "2026-11-10", "500.00");
+        detection.detectByUserId(user.getId());
+
+        assertThat(dividas(painel(3))).containsExactly("0.00", "500.00", "500.00");
+    }
+
+    @Test
+    @DisplayName("Série agendada à mão mantém o ritmo e o dia escolhidos")
+    void agendadaMantemORitmo() {
+        agendar("Financiamento veiculo", "500.00");
+        mensalNumerada("Financiamento veiculo %d/48", 12, "2026-11-05", "500.00", "500.00", "500.00");
+        mensalNumerada("Financiamento veiculo %d/60", 9, "2026-11-10", "450.00", "450.00", "450.00");
+
+        assertThat(cadencia()).isEqualTo(RecurringSeries.Cadence.MONTHLY);
+        // O agendamento diz dia 20: é o vencimento mais perto de um mês depois
+        assertThat(recurringDebtResolver.debtsOf(user.getId(), HOJE, LocalDate.of(2026, 12, 31)))
+                .allSatisfy(d -> assertThat(d.dueDates()).allMatch(dia -> dia.getDayOfMonth() == 20));
+    }
+
+    // ------------------------------------------------------------------
+    // duas dívidas sem número na mesma série
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("Dois empréstimos sem número, de valores estáveis e diferentes, somam")
+    void doisEmprestimosSemNumero() {
+        mensal("Emprestimo pessoal", "2026-11-10", vezes(4, "500.00"));
+        mensal("Emprestimo pessoal", "2026-11-10", vezes(4, "300.00"));
+
+        assertThat(dividas(painel(3))).containsExactly("0.00", "800.00", "800.00");
+    }
+
+    @Test
+    @DisplayName("O mesmo em dias diferentes: cada empréstimo vence no seu dia")
+    void doisEmprestimosEmDiasDiferentes() {
+        mensal("Emprestimo pessoal", "2026-11-05", vezes(4, "500.00"));
+        mensal("Emprestimo pessoal", "2026-10-20", vezes(4, "300.00"));
+
+        assertThat(dividas(painel(3))).containsExactly("300.00", "800.00", "800.00");
+    }
+
+    @Test
+    @DisplayName("Empréstimos de mesmo valor se separam pelo texto do extrato")
+    void doisEmprestimosPeloTexto() {
+        mensal("Emprestimo pessoal contrato 1001", "2026-11-10", vezes(4, "300.00"));
+        mensal("Emprestimo pessoal contrato 2002", "2026-11-10", vezes(4, "300.00"));
+        assertThat(seriesRepository.findAllByUserId(user.getId())).hasSize(1);
+
+        assertThat(dividas(painel(3))).containsExactly("0.00", "600.00", "600.00");
+    }
+
+    @Test
+    @DisplayName("Dos dois empréstimos, o que parou de cobrar sai da conta")
+    void umDosEmprestimosParou() {
+        mensal("Emprestimo pessoal", "2026-11-10", vezes(6, "500.00"));
+        mensal("Emprestimo pessoal", "2026-08-10", vezes(4, "300.00"));
+
+        assertThat(dividas(painel(3))).containsExactly("0.00", "500.00", "500.00");
+    }
+
+    @Test
+    @DisplayName("Uma cobrança extra num mês só não prova uma segunda dívida")
+    void cobrancaExtraNaoESegundaDivida() {
+        mensal("Emprestimo pessoal", "2026-11-10", vezes(4, "500.00"));
+        gasto("Emprestimo pessoal", "2026-11-10", "300.00");
+        detection.detectByUserId(user.getId());
+
+        assertThat(dividas(painel(3))).containsExactly("0.00", "500.00", "500.00");
+    }
+
+    @Test
+    @DisplayName("Empréstimo reajustado é uma dívida só: os valores não convivem no mesmo mês")
+    void reajusteNaoESegundaDivida() {
+        mensal("Emprestimo pessoal", "2026-11-10",
+                "500.00", "500.00", "500.00", "600.00", "600.00", "600.00");
+
+        assertThat(dividas(painel(2))).containsExactly("0.00", "600.00");
+    }
+
+    @Test
+    @DisplayName("Valor editado à mão vale para a série inteira")
+    void valorEditadoNaoSeSepara() {
+        mensal("Emprestimo pessoal", "2026-11-10", vezes(4, "500.00"));
+        mensal("Emprestimo pessoal", "2026-11-10", vezes(4, "300.00"));
+        RecurringSeries serie = seriesRepository.findAllByUserId(user.getId()).get(0);
+        recurringSeriesService.update(EMAIL, serie.getId(), new UpdateRecurringSeriesRequest(
+                null, null, null, null, new BigDecimal("750.00"), null, null, null, null));
+
+        assertThat(dividas(painel(2))).containsExactly("0.00", "750.00");
+    }
+
+    // ------------------------------------------------------------------
     // renda
     // ------------------------------------------------------------------
 
@@ -687,6 +861,25 @@ class CommitmentPanelServiceTest {
             gasto(String.format(modelo, numero - antes), mesesAntes(ultima, antes), valores[i]);
         }
         detection.detectByUserId(user.getId());
+    }
+
+    /** Uma compra por semana até {@code ultima}, e a varredura. */
+    private void semanal(String descricao, String ultima, int semanas, String valor) {
+        for (int antes = semanas - 1; antes >= 0; antes--) {
+            gasto(descricao, LocalDate.parse(ultima).minusWeeks(antes).toString(), valor);
+        }
+        detection.detectByUserId(user.getId());
+    }
+
+    private static String[] vezes(int quantas, String valor) {
+        return Collections.nCopies(quantas, valor).toArray(String[]::new);
+    }
+
+    /** A cadência que a varredura deu à única série do extrato. */
+    private RecurringSeries.Cadence cadencia() {
+        List<RecurringSeries> series = seriesRepository.findAllByUserId(user.getId());
+        assertThat(series).hasSize(1);
+        return series.get(0).getCadence();
     }
 
     private static String mesesAntes(String dia, int meses) {

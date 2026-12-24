@@ -351,13 +351,19 @@ public class RecurringSeriesService {
      * vezes, e a previsão discordaria do nextDueDate da própria listagem.
      */
     static LocalDate dueAfter(RecurringSeries series, LocalDate previous) {
-        LocalDate due = switch (series.getCadence()) {
+        return dueAfter(series.getCadence(), series.getAnchorDay(), series.getEndsAt(), previous);
+    }
+
+    /** O mesmo passo com o ritmo dado à parte: a dívida que divide a série com outras tem o dela. */
+    static LocalDate dueAfter(RecurringSeries.Cadence cadence, Short anchorDay, LocalDate endsAt,
+                              LocalDate previous) {
+        LocalDate due = switch (cadence) {
             case WEEKLY -> previous.plusDays(7);
-            case MONTHLY -> snapToAnchor(previous.plusMonths(1), series.getAnchorDay(), previous);
-            case QUARTERLY -> snapToAnchor(previous.plusMonths(3), series.getAnchorDay(), previous);
+            case MONTHLY -> snapToAnchor(previous.plusMonths(1), anchorDay, previous);
+            case QUARTERLY -> snapToAnchor(previous.plusMonths(3), anchorDay, previous);
             case IRREGULAR -> null;
         };
-        return capAtEnd(due, series.getEndsAt());
+        return capAtEnd(due, endsAt);
     }
 
     /**
