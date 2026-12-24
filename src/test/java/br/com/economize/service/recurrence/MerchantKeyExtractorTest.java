@@ -100,43 +100,43 @@ class MerchantKeyExtractorTest {
         // MEMO truncado + NAME reformatado: a cidade da cópia do meio escapava do
         // corte terminal e virava o token mais persistente do histórico
         assertThat(MerchantKeyExtractor.extract(
-                "Compra no debito: \"No estabelecimento 123 JOAO VITOR G VILAREAL 1\" Joao Vitor G Vilareal Bra")
-                .tokens()).containsExactly("joao", "vitor");
+                "Compra no debito: \"No estabelecimento 123 CAIO RENAN G VILAREAL 1\" Caio Renan G Vilareal Bra")
+                .tokens()).containsExactly("caio", "renan");
     }
 
     @Test
     void transferCounterpartyIsKeyedByFirstNameAndDominantToken() {
-        Map<String, Integer> monthCounts = Map.of("alice", 6, "santos", 20, "araujo", 8);
+        Map<String, Integer> monthCounts = Map.of("alice", 6, "anjos", 20, "peixoto", 8);
         MerchantKeyExtractor.Extraction alice =
-                MerchantKeyExtractor.extract("Pix recebido: \"Cp :123-Alice dos Santos Araujo\"");
+                MerchantKeyExtractor.extract("Pix recebido: \"Cp :123-Alice dos Anjos Peixoto\"");
         assertThat(alice.transferLike()).isTrue();
         assertThat(MerchantKeyExtractor.entityKey(alice, alice.tokens(), monthCounts))
-                .isEqualTo("alice santos");
+                .isEqualTo("alice anjos");
         // outra pessoa com o mesmo sobrenome dominante fica em outra chave
         MerchantKeyExtractor.Extraction other =
-                MerchantKeyExtractor.extract("Pix enviado: \"Cp :456-Bruno Santos Lima\"");
+                MerchantKeyExtractor.extract("Pix enviado: \"Cp :456-Bruno Anjos Lima\"");
         assertThat(MerchantKeyExtractor.entityKey(other, other.tokens(), monthCounts))
-                .isEqualTo("bruno santos");
+                .isEqualTo("bruno anjos");
         // "null" literal do banco de origem ausente não vira primeiro nome
         MerchantKeyExtractor.Extraction noBank =
-                MerchantKeyExtractor.extract("Pix enviado: \"Cp :456-null Bruno Santos Lima\"");
+                MerchantKeyExtractor.extract("Pix enviado: \"Cp :456-null Bruno Anjos Lima\"");
         assertThat(MerchantKeyExtractor.entityKey(noBank, noBank.tokens(), monthCounts))
-                .isEqualTo("bruno santos");
+                .isEqualTo("bruno anjos");
     }
 
     @Test
     void transferKeyCompletesWithSecondTokenWhenFirstNameDominates() {
         // "maria" é o token mais persistente por ser comum: duas Marias não podem
         // colidir numa chave de um token só
-        Map<String, Integer> monthCounts = Map.of("maria", 13, "eduarda", 5, "bezerra", 5, "luiza", 2, "ribeiro", 4);
+        Map<String, Integer> monthCounts = Map.of("maria", 13, "rafaela", 5, "fonseca", 5, "elisa", 2, "tavares", 4);
         MerchantKeyExtractor.Extraction first =
-                MerchantKeyExtractor.extract("Pix enviado: \"Cp :1-Maria Eduarda Bezerra\"");
+                MerchantKeyExtractor.extract("Pix enviado: \"Cp :1-Maria Rafaela Fonseca\"");
         MerchantKeyExtractor.Extraction second =
-                MerchantKeyExtractor.extract("Pix enviado: \"Cp :1-Maria Luiza Ribeiro\"");
+                MerchantKeyExtractor.extract("Pix enviado: \"Cp :1-Maria Elisa Tavares\"");
         assertThat(MerchantKeyExtractor.entityKey(first, first.tokens(), monthCounts))
-                .isEqualTo("maria bezerra");
+                .isEqualTo("maria fonseca");
         assertThat(MerchantKeyExtractor.entityKey(second, second.tokens(), monthCounts))
-                .isEqualTo("maria ribeiro");
+                .isEqualTo("maria tavares");
     }
 
     @Test

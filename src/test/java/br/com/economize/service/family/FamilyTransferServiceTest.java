@@ -41,7 +41,7 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class FamilyTransferServiceTest {
 
-    private static final String EMAIL = "neemias@economize.dev";
+    private static final String EMAIL = "norberto@example.com";
     private static final OffsetDateTime AGOSTO =
             OffsetDateTime.of(2026, 8, 7, 12, 0, 0, 0, ZoneOffset.UTC);
 
@@ -65,10 +65,10 @@ class FamilyTransferServiceTest {
 
     @BeforeEach
     void setUp() {
-        eu = User.builder().id(UUID.randomUUID()).name("Neemias Cormino Manso")
+        eu = User.builder().id(UUID.randomUUID()).name("Norberto Valim Prates")
                 .email(EMAIL).password("x").build();
-        esposa = User.builder().id(UUID.randomUUID()).name("Alice dos Santos Araujo")
-                .email("alice@economize.dev").password("x").build();
+        esposa = User.builder().id(UUID.randomUUID()).name("Alice dos Anjos Peixoto")
+                .email("alice@example.com").password("x").build();
         casa = FamilyGroup.builder().id(UUID.randomUUID()).name("Casa Salada").build();
         membroEu = FamilyMember.builder().id(UUID.randomUUID()).group(casa).user(eu).build();
         membroEsposa = FamilyMember.builder().id(UUID.randomUUID()).group(casa).user(esposa).build();
@@ -78,8 +78,8 @@ class FamilyTransferServiceTest {
     @DisplayName("marca o Pix para a esposa, que é da mesma casa")
     void shouldMarkTransferToAnotherMember() {
         naCasa();
-        BankTransaction paraEla = tx("-387.11", "Pix enviado: Cp — Alice dos Santos Araujo");
-        BankTransaction mercado = tx("-92.40", "Compra no debito: SUPERMERCADO ARAUJO");
+        BankTransaction paraEla = tx("-387.11", "Pix enviado: Cp — Alice dos Anjos Peixoto");
+        BankTransaction mercado = tx("-92.40", "Compra no debito: SUPERMERCADO PEIXOTO");
         when(bankTransactionRepository.findAllByUserIdOrderByDateDesc(eu.getId()))
                 .thenReturn(List.of(paraEla, mercado));
 
@@ -96,10 +96,10 @@ class FamilyTransferServiceTest {
     @DisplayName("compra num estabelecimento com nome parecido não é transferência")
     void shouldIgnoreMerchantWithSimilarName() {
         naCasa();
-        // "ARAUJO" sozinho não basta: falta "alice" e falta a palavra de
+        // "PEIXOTO" sozinho não basta: falta "alice" e falta a palavra de
         // transferência. É o mesmo cuidado do EC-187 com "MERCADO SILVA"
         when(bankTransactionRepository.findAllByUserIdOrderByDateDesc(eu.getId()))
-                .thenReturn(List.of(tx("-92.40", "Compra no debito: ALICE ARAUJO MODAS LTDA")));
+                .thenReturn(List.of(tx("-92.40", "Compra no debito: ALICE PEIXOTO MODAS LTDA")));
 
         assertThat(service.reconcile(EMAIL).marked()).isZero();
         verify(bankTransactionRepository, never()).markAsFamilyTransfer(any(), any());
@@ -110,7 +110,7 @@ class FamilyTransferServiceTest {
     void shouldRequireEveryNameToken() {
         naCasa();
         when(bankTransactionRepository.findAllByUserIdOrderByDateDesc(eu.getId()))
-                .thenReturn(List.of(tx("-100.00", "Pix enviado - Alice dos Santos Ferreira")));
+                .thenReturn(List.of(tx("-100.00", "Pix enviado - Alice dos Anjos Ferreira")));
 
         assertThat(service.reconcile(EMAIL).marked()).isZero();
     }
@@ -119,7 +119,7 @@ class FamilyTransferServiceTest {
     @DisplayName("linha já marcada como movimentação própria não é remarcada")
     void shouldSkipInternalTransfer() {
         naCasa();
-        BankTransaction ja = tx("-387.11", "Pix enviado - Alice dos Santos Araujo");
+        BankTransaction ja = tx("-387.11", "Pix enviado - Alice dos Anjos Peixoto");
         ja.setInternalTransfer(true);
         when(bankTransactionRepository.findAllByUserIdOrderByDateDesc(eu.getId()))
                 .thenReturn(List.of(ja));
@@ -132,7 +132,7 @@ class FamilyTransferServiceTest {
     @DisplayName("rodar duas vezes não remarca o que já está marcado")
     void shouldBeIdempotent() {
         naCasa();
-        BankTransaction ja = tx("-650.00", "Pix enviado - Alice dos Santos Araujo");
+        BankTransaction ja = tx("-650.00", "Pix enviado - Alice dos Anjos Peixoto");
         ja.setFamilyTransfer(true);
         when(bankTransactionRepository.findAllByUserIdOrderByDateDesc(eu.getId()))
                 .thenReturn(List.of(ja));
@@ -172,7 +172,7 @@ class FamilyTransferServiceTest {
     @Test
     @DisplayName("a decisão da pessoa numa linha vence, e desmarcar também é decisão")
     void shouldLetTheUserDecideOnASingleLine() {
-        BankTransaction linha = tx("-650.00", "Pix enviado - Alice dos Santos Araujo");
+        BankTransaction linha = tx("-650.00", "Pix enviado - Alice dos Anjos Peixoto");
         when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(eu));
         when(bankTransactionRepository.findByIdAndUserId(linha.getId(), eu.getId()))
                 .thenReturn(Optional.of(linha));

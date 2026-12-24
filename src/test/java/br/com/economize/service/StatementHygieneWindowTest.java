@@ -100,7 +100,7 @@ class StatementHygieneWindowTest {
     @BeforeEach
     void setUp() {
         user = userRepository.save(User.builder()
-                .name("Neemias Cormino Manso").email(EMAIL).password("x").build());
+                .name("Norberto Valim Prates").email(EMAIL).password("x").build());
     }
 
     // ------------------------------------------------- movimentação própria
@@ -108,11 +108,11 @@ class StatementHygieneWindowTest {
     @Test
     @DisplayName("Movimentação própria: marca o Pix importado, não lê o de março")
     void movimentacaoPropriaSoNaJanela() {
-        BankTransaction antigo = tx("-300.00", "Pix enviado - Neemias Cormino Manso", MARCO, null);
-        BankTransaction importado = tx("-150.00", "Pix enviado - Neemias Cormino Manso", DIA_10, null);
-        BankTransaction ultimoDia = tx("150.00", "Pix recebido - Neemias Cormino Manso", DIA_12, null);
+        BankTransaction antigo = tx("-300.00", "Pix enviado - Norberto Valim Prates", MARCO, null);
+        BankTransaction importado = tx("-150.00", "Pix enviado - Norberto Valim Prates", DIA_10, null);
+        BankTransaction ultimoDia = tx("150.00", "Pix recebido - Norberto Valim Prates", DIA_12, null);
         tx("-40.00", "Compra no debito - Padaria", DIA_10.plusDays(1), null);
-        BankTransaction futuro = tx("-80.00", "Pix enviado - Neemias Cormino Manso", SETEMBRO, null);
+        BankTransaction futuro = tx("-80.00", "Pix enviado - Norberto Valim Prates", SETEMBRO, null);
 
         Statistics estatisticas = zerar();
         InternalTransferService.Outcome naJanela =
@@ -167,7 +167,7 @@ class StatementHygieneWindowTest {
     @DisplayName("Casa: marca o Pix importado para a esposa, não lê o de março")
     void casaSoNaJanela() {
         User esposa = userRepository.save(User.builder()
-                .name("Alice dos Santos Araujo").email("esposa@economize.test").password("x").build());
+                .name("Alice dos Anjos Peixoto").email("esposa@economize.test").password("x").build());
         FamilyGroup casa = groupRepository.save(FamilyGroup.builder()
                 .name("Casa").owner(user).build());
         memberRepository.save(FamilyMember.builder()
@@ -177,9 +177,9 @@ class StatementHygieneWindowTest {
                 .group(casa).user(esposa).role(FamilyMember.Role.MEMBER)
                 .shareScope(FamilyMember.ShareScope.TRANSACTIONS).build());
 
-        BankTransaction antigo = tx("-650.00", "Pix enviado - Alice dos Santos Araujo", MARCO, null);
-        BankTransaction importado = tx("-387.11", "Pix enviado - Alice dos Santos Araujo", DIA_10, null);
-        tx("-92.40", "Compra no debito - Supermercado Araujo", DIA_12, null);
+        BankTransaction antigo = tx("-650.00", "Pix enviado - Alice dos Anjos Peixoto", MARCO, null);
+        BankTransaction importado = tx("-387.11", "Pix enviado - Alice dos Anjos Peixoto", DIA_10, null);
+        tx("-92.40", "Compra no debito - Supermercado Peixoto", DIA_12, null);
 
         Statistics estatisticas = zerar();
         FamilyTransferService.Outcome naJanela = familyTransferService.reconcile(EMAIL, JANELA);

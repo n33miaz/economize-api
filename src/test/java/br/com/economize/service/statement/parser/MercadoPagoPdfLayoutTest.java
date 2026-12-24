@@ -38,12 +38,12 @@ class MercadoPagoPdfLayoutTest {
             SEROPEDICA LTDA
             03-08-2026 Rendimentos 1747698576937 R$ 0,46 R$ 905,94
             06-08-2026 Rendimentos 1747926116691 R$ 0,38 R$ 907,10
-            Pix recebido ERIC ANDRADE
+            Pix recebido HUGO ARANTES
             06-08-2026 171555930695 R$ 350,00 R$ 1.257,10
             SERVICOS INDUSTRIAIS LTDA
-            Pix enviado Joao Cormino
+            Pix enviado Joao Valim
             07-08-2026 172604220466 R$ -650,00 R$ 607,48
-            Manso
+            Prates
             Pix recebido FULANA DOS
             07-08-2026 172653021776 R$ 729,92 R$ 1.337,40
             SANTOS
@@ -96,17 +96,17 @@ class MercadoPagoPdfLayoutTest {
         // não pode herdá-la
         assertThat(lidas.get(1).getDescription()).isEqualTo("Rendimentos");
         // E o inverso: depois de um "Rendimentos" completo vem uma sobra
-        // ("Pix recebido ERIC ANDRADE") que é o COMEÇO do de baixo
+        // ("Pix recebido HUGO ARANTES") que é o COMEÇO do de baixo
         assertThat(lidas.get(2).getDescription()).isEqualTo("Rendimentos");
         assertThat(lidas.get(3).getDescription())
-                .isEqualTo("Pix recebido ERIC ANDRADE SERVICOS INDUSTRIAIS LTDA");
+                .isEqualTo("Pix recebido HUGO ARANTES SERVICOS INDUSTRIAIS LTDA");
     }
 
     @Test
     @DisplayName("duas sobras seguidas se dividem entre o de cima e o de baixo")
     void splitsATwoLineStrayBlock() {
-        // "Manso" fecha o Pix enviado; "Pix recebido FULANA DOS" abre o seguinte
-        assertThat(lidas.get(4).getDescription()).isEqualTo("Pix enviado Joao Cormino Manso");
+        // "Prates" fecha o Pix enviado; "Pix recebido FULANA DOS" abre o seguinte
+        assertThat(lidas.get(4).getDescription()).isEqualTo("Pix enviado Joao Valim Prates");
         assertThat(lidas.get(5).getDescription()).isEqualTo("Pix recebido FULANA DOS SANTOS");
     }
 

@@ -33,7 +33,7 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class InternalTransferServiceTest {
 
-    private static final String EMAIL = "neemias@economize.dev";
+    private static final String EMAIL = "norberto@example.com";
 
     @Mock
     private BankTransactionRepository bankTransactionRepository;
@@ -50,7 +50,7 @@ class InternalTransferServiceTest {
     void setUp() {
         user = User.builder()
                 .id(UUID.randomUUID())
-                .name("Neemias Cormino Manso")
+                .name("Norberto Valim Prates")
                 .email(EMAIL)
                 .password("x")
                 .build();
@@ -78,9 +78,9 @@ class InternalTransferServiceTest {
     @Test
     @DisplayName("Pix cuja contraparte é o próprio titular vira movimentação própria")
     void marksTransfersWhereCounterpartIsTheHolder() {
-        BankTransaction proprio = tx("Pix recebido - Neemias Cormino Manso", "CREDIT");
-        BankTransaction tedPropria = tx("Transferência Recebida|NEEMIAS CORMINO MANSO", "CREDIT");
-        BankTransaction deOutro = tx("Pix recebido - Claudia Cristina P Santana", "CREDIT");
+        BankTransaction proprio = tx("Pix recebido - Norberto Valim Prates", "CREDIT");
+        BankTransaction tedPropria = tx("Transferência Recebida|NORBERTO VALIM PRATES", "CREDIT");
+        BankTransaction deOutro = tx("Pix recebido - Fernanda Beatriz L Moreira", "CREDIT");
         when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user));
         when(bankTransactionRepository.findAllByUserIdOrderByDateDesc(user.getId()))
                 .thenReturn(List.of(proprio, tedPropria, deOutro));
@@ -99,7 +99,7 @@ class InternalTransferServiceTest {
         // O sinal exige palavra de transferência na descrição. Sem isso, uma loja
         // chamada como o titular (e "MERCADO SILVA" existe) viraria dinheiro dele
         BankTransaction compra = tx(
-                "Compra no debito: \"No estabelecimento MANSO CORMINO NEEMIAS BARUERI BRA\"", "DEBIT");
+                "Compra no debito: \"No estabelecimento PRATES VALIM NORBERTO BARUERI BRA\"", "DEBIT");
         when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user));
         when(bankTransactionRepository.findAllByUserIdOrderByDateDesc(user.getId()))
                 .thenReturn(List.of(compra));
@@ -113,8 +113,8 @@ class InternalTransferServiceTest {
     @Test
     @DisplayName("Nome parecido não basta: falta um token, não é o titular")
     void requiresEveryTokenOfTheName() {
-        BankTransaction outroSobrenome = tx("Pix enviado - Neemias Cormino Souza", "DEBIT");
-        BankTransaction soPrimeiroNome = tx("Pix enviado - Neemias", "DEBIT");
+        BankTransaction outroSobrenome = tx("Pix enviado - Norberto Valim Souza", "DEBIT");
+        BankTransaction soPrimeiroNome = tx("Pix enviado - Norberto", "DEBIT");
         when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user));
         when(bankTransactionRepository.findAllByUserIdOrderByDateDesc(user.getId()))
                 .thenReturn(List.of(outroSobrenome, soPrimeiroNome));
@@ -125,21 +125,21 @@ class InternalTransferServiceTest {
     @Test
     @DisplayName("Sem nome completo no cadastro a varredura não adivinha nada")
     void refusesToGuessWithoutAFullName() {
-        user.setName("Neemias");
+        user.setName("Norberto");
         when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user));
 
         InternalTransferService.Outcome outcome = service.reconcileByOwnName(EMAIL);
 
         assertThat(outcome.hasFullName()).isFalse();
         assertThat(outcome.marked()).isZero();
-        // nem leu o extrato: um "Neemias" solto casaria com qualquer Neemias
+        // nem leu o extrato: um "Norberto" solto casaria com qualquer Norberto
         verify(bankTransactionRepository, never()).findAllByUserIdOrderByDateDesc(any());
     }
 
     @Test
     @DisplayName("Linha já marcada não é reexaminada — rodar duas vezes é seguro")
     void leavesAlreadyMarkedLinesAlone() {
-        BankTransaction jaMarcada = tx("Pix recebido - Neemias Cormino Manso", "CREDIT");
+        BankTransaction jaMarcada = tx("Pix recebido - Norberto Valim Prates", "CREDIT");
         jaMarcada.setInternalTransfer(true);
         when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user));
         when(bankTransactionRepository.findAllByUserIdOrderByDateDesc(user.getId()))
@@ -150,10 +150,10 @@ class InternalTransferServiceTest {
     }
 
     @Test
-    @DisplayName("Partícula do nome não é exigida: 'Alice dos Santos' casa 'Alice Santos'")
+    @DisplayName("Partícula do nome não é exigida: 'Alice dos Anjos' casa 'Alice Anjos'")
     void ignoresNameParticles() {
-        user.setName("Alice dos Santos Araujo");
-        BankTransaction dela = tx("Pix recebido ALICE SANTOS ARAUJO", "CREDIT");
+        user.setName("Alice dos Anjos Peixoto");
+        BankTransaction dela = tx("Pix recebido ALICE ANJOS PEIXOTO", "CREDIT");
         when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user));
         when(bankTransactionRepository.findAllByUserIdOrderByDateDesc(user.getId()))
                 .thenReturn(List.of(dela));

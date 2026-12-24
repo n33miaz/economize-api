@@ -57,7 +57,7 @@ class LogSafeTest {
     @Test
     @DisplayName("E-mail vira primeira letra e domínio — depura sem ser PII")
     void emailMascarado() {
-        assertThat(LogSafe.email("neemias@example.com")).isEqualTo("n***@example.com");
+        assertThat(LogSafe.email("norberto@example.com")).isEqualTo("n***@example.com");
     }
 
     @Test

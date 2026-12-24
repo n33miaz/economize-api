@@ -32,7 +32,7 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class DuplicateTransactionServiceTest {
 
-    private static final String EMAIL = "neemias@economize.dev";
+    private static final String EMAIL = "norberto@example.com";
     private static final OffsetDateTime DIA_3 =
             OffsetDateTime.of(2026, 6, 3, 12, 0, 0, 0, ZoneOffset.UTC);
 
@@ -49,7 +49,7 @@ class DuplicateTransactionServiceTest {
 
     @BeforeEach
     void setUp() {
-        user = User.builder().id(UUID.randomUUID()).name("Neemias Cormino Manso")
+        user = User.builder().id(UUID.randomUUID()).name("Norberto Valim Prates")
                 .email(EMAIL).password("x").build();
     }
 
@@ -241,7 +241,7 @@ class DuplicateTransactionServiceTest {
         BankTransaction conexao = tx("-416.78", OffsetDateTime.parse("2026-06-03T00:00:00Z"),
                 UUID.randomUUID(), "Pagamento de fatura");
         BankTransaction outraPerna = tx("-416.78", OffsetDateTime.parse("2026-06-04T00:00:00Z"),
-                null, "Pix enviado  - Neemias Cormino Manso");
+                null, "Pix enviado  - Norberto Valim Prates");
         when(bankTransactionRepository.findAllByUserIdOrderByDateDesc(user.getId()))
                 .thenReturn(List.of(outraPerna, conexao));
 
