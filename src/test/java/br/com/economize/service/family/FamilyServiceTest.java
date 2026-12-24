@@ -21,6 +21,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -39,6 +40,7 @@ import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -103,6 +105,7 @@ class FamilyServiceTest {
             if (g.getId() == null) g.setId(UUID.randomUUID());
             return g;
         });
+        when(groupRepository.lockById(any())).thenReturn(Optional.of(casa));
         when(memberRepository.save(any())).thenAnswer(inv -> {
             FamilyMember m = inv.getArgument(0);
             if (m.getId() == null) m.setId(UUID.randomUUID());
@@ -244,9 +247,14 @@ class FamilyServiceTest {
                 .isCloseTo(OffsetDateTime.now().plus(FamilyService.INVITE_TTL), within(5, ChronoUnit.SECONDS));
         assertThat(issued.expiresAt()).isEqualTo(stored.getExpiresAt());
 
-        // um convite vivo por casa: o anterior não usado sai antes do novo entrar
-        verify(inviteRepository).deleteByGroupIdAndUsedAtIsNull(casa.getId());
-        verify(inviteRepository).deleteByExpiresAtBefore(any());
+        // um convite vivo por casa: o anterior não usado sai antes do novo entrar,
+        // e de novo com a casa travada, quando já se vê o de outra emissão
+        InOrder order = inOrder(inviteRepository, groupRepository);
+        order.verify(inviteRepository).deleteByExpiresAtBefore(any());
+        order.verify(inviteRepository).deleteByGroupIdAndUsedAtIsNull(casa.getId());
+        order.verify(groupRepository).lockById(casa.getId());
+        order.verify(inviteRepository).deleteByGroupIdAndUsedAtIsNull(casa.getId());
+        order.verify(inviteRepository).save(any());
     }
 
     @Test

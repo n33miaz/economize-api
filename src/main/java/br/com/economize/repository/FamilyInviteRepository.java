@@ -42,8 +42,12 @@ public interface FamilyInviteRepository extends JpaRepository<FamilyInvite, UUID
 
     List<FamilyInvite> findAllByGroupId(UUID groupId);
 
-    // Um convite vivo por casa: emitir de novo apaga os não usados anteriores
-    void deleteByGroupIdAndUsedAtIsNull(UUID groupId);
+    // Um convite vivo por casa: emitir de novo apaga os não usados anteriores.
+    // O DELETE só vê o que já foi confirmado; quem segura duas emissões ao mesmo
+    // tempo é a trava da casa (FamilyGroupRepository.lockById)
+    @Modifying
+    @Query("delete from FamilyInvite i where i.group.id = :groupId and i.usedAt is null")
+    void deleteByGroupIdAndUsedAtIsNull(@Param("groupId") UUID groupId);
 
     // Purga oportunista, como em password_reset_tokens: sem job agendado no
     // projeto, é na emissão que os vencidos saem da tabela. Um DELETE só: duas

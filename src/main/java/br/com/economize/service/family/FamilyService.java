@@ -152,7 +152,15 @@ public class FamilyService {
         // purga oportunista dos vencidos (sem job agendado no projeto) e, em
         // seguida, o convite vivo anterior: um por casa de cada vez
         inviteRepository.deleteByExpiresAtBefore(now);
-        inviteRepository.deleteByGroupIdAndUsedAtIsNull(me.getGroup().getId());
+        UUID groupId = me.getGroup().getId();
+        inviteRepository.deleteByGroupIdAndUsedAtIsNull(groupId);
+        // Duas emissões ao mesmo tempo: a segunda espera a primeira confirmar e
+        // só então apaga o convite dela, que o DELETE de cima ainda não via. A
+        // trava vem depois dos convites, a mesma ordem da exclusão da conta e
+        // de desfazer a casa: na ordem contrária uma travaria a outra
+        groupRepository.lockById(groupId)
+                .orElseThrow(() -> new ResourceNotFoundException(NO_FAMILY_MESSAGE));
+        inviteRepository.deleteByGroupIdAndUsedAtIsNull(groupId);
 
         String code = InviteCode.generate(secureRandom);
         FamilyInvite invite = inviteRepository.save(FamilyInvite.builder()

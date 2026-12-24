@@ -16,10 +16,13 @@ public interface PasswordResetTokenRepository extends JpaRepository<PasswordRese
 
     Optional<PasswordResetToken> findByTokenHash(String tokenHash);
 
-    void deleteByUserIdAndUsedAtIsNull(UUID userId);
+    // Um DELETE só, sem carregar as linhas, aqui e na purga: dois pedidos ao
+    // mesmo tempo terminam os dois, e o que chega depois apenas não encontra
+    // mais o que apagar
+    @Modifying
+    @Query("delete from PasswordResetToken t where t.user.id = :userId and t.usedAt is null")
+    void deleteByUserIdAndUsedAtIsNull(@Param("userId") UUID userId);
 
-    // Um DELETE só, sem carregar as linhas: duas purgas ao mesmo tempo terminam
-    // as duas, e a que chega depois apenas não encontra mais o que apagar
     @Modifying
     @Query("delete from PasswordResetToken t where t.expiresAt < :cutoff")
     void deleteByExpiresAtBefore(@Param("cutoff") OffsetDateTime cutoff);

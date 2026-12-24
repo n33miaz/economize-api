@@ -24,7 +24,10 @@ public interface TrustedDeviceRepository extends JpaRepository<TrustedDevice, UU
     /** Dono como filtro: aparelho de outra pessoa responde igual a inexistente. */
     Optional<TrustedDevice> findByIdAndUserId(UUID id, UUID userId);
 
-    void deleteAllByUserId(UUID userId);
+    /** Um DELETE só: a purga de outra conta pode tirar uma destas linhas no meio. */
+    @Modifying
+    @Query("delete from TrustedDevice d where d.user.id = :userId")
+    void deleteAllByUserId(@Param("userId") UUID userId);
 
     /**
      * Purga oportunista dos vencidos. Sem job agendado no projeto, é na hora de

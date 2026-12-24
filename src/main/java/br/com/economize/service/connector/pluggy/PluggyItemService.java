@@ -176,8 +176,9 @@ public class PluggyItemService {
      * existir, que nunca terão carimbo algum.
      */
     public void seedFromEnv(User user, String apiKey) {
-        if (!isEnvOwner(user.getEmail())) return;
-        for (String itemId : envItemIds()) {
+        List<String> itemIds = envItemIds();
+        if (itemIds.isEmpty() || !isEnvOwner(user)) return;
+        for (String itemId : itemIds) {
             if (pluggyItemRepository.existsByItemId(itemId)) continue;
             Map<String, Object> item = pluggyClient.item(apiKey, itemId);
             if (item == null) {
@@ -212,10 +213,7 @@ public class PluggyItemService {
 
     /** Itens de env ainda não migrados — entram no itemCount do /status do dono. */
     public long pendingEnvItems(String email) {
-        if (!isEnvOwner(email)) return 0;
-        return envItemIds().stream()
-                .filter(itemId -> !pluggyItemRepository.existsByItemId(itemId))
-                .count();
+        return hasEnvSeed(email) ? countPendingEnvItems() : 0;
     }
 
     /**
@@ -224,13 +222,13 @@ public class PluggyItemService {
      * usuários pela tabela: sem isto ele dependeria de um primeiro toque.
      */
     public Optional<User> envOwnerWithPendingItems() {
-        if (ownerEmail == null || ownerEmail.isBlank()) return Optional.empty();
-        String email = ownerEmail.strip();
-        return pendingEnvItems(email) > 0 ? userRepository.findForSignIn(email) : Optional.empty();
+        if (!hasDeclaredOwner() || countPendingEnvItems() == 0) return Optional.empty();
+        return findEnvOwner();
     }
 
     public boolean hasEnvSeed(String email) {
-        return isEnvOwner(email) && !envItemIds().isEmpty();
+        return hasDeclaredOwner() && !envItemIds().isEmpty()
+                && userRepository.findByEmail(email).filter(this::isEnvOwner).isPresent();
     }
 
     private PluggyItem fromPluggy(User user, String itemId, Map<String, Object> item) {
@@ -286,13 +284,34 @@ public class PluggyItemService {
                 .orElseThrow(() -> new IllegalArgumentException("Usuário não encontrado"));
     }
 
+    /** A MESMA conta, pelo id: endereço parecido não basta para receber os itens. */
+    private boolean isEnvOwner(User user) {
+        return hasDeclaredOwner()
+                && findEnvOwner().filter(owner -> owner.getId().equals(user.getId())).isPresent();
+    }
+
     /**
-     * Sem distinguir maiúsculas nem os espaços em volta, dos dois lados: a mesma
-     * regra de {@link UserRepository#findForSignIn(String)}, que acha a conta.
+     * A conta do dono declarado, achada como no login
+     * ({@link UserRepository#findForSignIn(String)}): o endereço exato vence e,
+     * entre duas candidatas parecidas, não se escolhe nenhuma.
      */
-    private boolean isEnvOwner(String email) {
-        return email != null && ownerEmail != null && !ownerEmail.isBlank()
-                && ownerEmail.strip().equalsIgnoreCase(email.strip());
+    private Optional<User> findEnvOwner() {
+        Optional<User> owner = userRepository.findForSignIn(ownerEmail.strip());
+        if (owner.isEmpty()) {
+            // sem o endereço: log não leva dado pessoal
+            log.warn("PLUGGY_OWNER_EMAIL não corresponde a uma única conta — nenhum item de env é semeado");
+        }
+        return owner;
+    }
+
+    private boolean hasDeclaredOwner() {
+        return ownerEmail != null && !ownerEmail.isBlank();
+    }
+
+    private long countPendingEnvItems() {
+        return envItemIds().stream()
+                .filter(itemId -> !pluggyItemRepository.existsByItemId(itemId))
+                .count();
     }
 
     private List<String> envItemIds() {

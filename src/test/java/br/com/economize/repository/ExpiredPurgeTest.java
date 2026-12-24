@@ -1,10 +1,16 @@
 package br.com.economize.repository;
 
+import br.com.economize.model.CategoryBudget;
 import br.com.economize.model.FamilyGroup;
 import br.com.economize.model.FamilyInvite;
+import br.com.economize.model.FamilyMember;
 import br.com.economize.model.PasswordResetToken;
 import br.com.economize.model.TrustedDevice;
 import br.com.economize.model.User;
+import br.com.economize.model.UserMfa;
+import br.com.economize.security.SessionVersionService;
+import br.com.economize.service.family.FamilyService;
+import br.com.economize.service.family.InviteCode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -17,8 +23,11 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.math.BigDecimal;
 import java.time.OffsetDateTime;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -47,6 +56,9 @@ class ExpiredPurgeTest {
     @Autowired private TrustedDeviceRepository devices;
     @Autowired private FamilyInviteRepository invites;
     @Autowired private FamilyGroupRepository groups;
+    @Autowired private FamilyMemberRepository members;
+    @Autowired private UserMfaRepository mfas;
+    @Autowired private CategoryBudgetRepository budgets;
     @Autowired private UserRepository users;
     @Autowired private PlatformTransactionManager transactionManager;
     @Autowired private JdbcTemplate jdbc;
@@ -74,6 +86,9 @@ class ExpiredPurgeTest {
         invites.deleteAll();
         devices.deleteAll();
         tokens.deleteAll();
+        mfas.deleteAll();
+        budgets.deleteAll();
+        members.deleteAll();
         groups.deleteAll();
         users.deleteAll();
     }
@@ -121,6 +136,90 @@ class ExpiredPurgeTest {
     }
 
     @Test
+    @DisplayName("purga de outra conta e revogação das sessões: as duas terminam")
+    void revokingSessionsSurvivesThePurge() throws Exception {
+        saveDevice("vencido", now.minusDays(1));
+        saveDevice("vivo", now.plusDays(1));
+        SessionVersionService sessions = new SessionVersionService(users, devices);
+
+        race(() -> devices.deleteByExpiresAtBefore(now), () -> sessions.revokeAll(user));
+
+        assertThat(devices.findAll()).isEmpty();
+        assertThat(users.findSessionVersionByEmail(user.getEmail())).contains(1);
+    }
+
+    @Test
+    @DisplayName("dois pedidos de senha nova: os dois terminam e o token anterior sai")
+    void bothPasswordResetsFinish() throws Exception {
+        saveToken("anterior", now.plusDays(1));
+
+        race(hash -> {
+            tokens.deleteByExpiresAtBefore(now);
+            tokens.deleteByUserIdAndUsedAtIsNull(user.getId());
+            saveToken(hash, now.plusDays(1));
+        });
+
+        assertThat(tokens.findAll()).extracting(PasswordResetToken::getTokenHash)
+                .contains("segunda").doesNotContain("anterior");
+    }
+
+    @Test
+    @DisplayName("duas trocas do mesmo convite: as duas terminam e o anterior sai")
+    void bothInviteReplacementsFinish() throws Exception {
+        saveInvite("anterior", now.plusDays(1));
+
+        race(hash -> {
+            invites.deleteByExpiresAtBefore(now);
+            invites.deleteByGroupIdAndUsedAtIsNull(group.getId());
+            saveInvite(hash, now.plusDays(1));
+        });
+
+        assertThat(invites.findAll()).extracting(FamilyInvite::getCodeHash)
+                .contains("segunda").doesNotContain("anterior");
+    }
+
+    @Test
+    @DisplayName("duas emissões com um convite vivo: só o código da última fica")
+    void onlyTheLastInviteStaysLive() throws Exception {
+        saveInvite("anterior", now.plusDays(1));
+
+        assertOnlyTheLastIssuedInviteIsLive();
+    }
+
+    @Test
+    @DisplayName("duas emissões na casa sem convite: só o código da última fica")
+    void onlyTheLastFirstInviteStaysLive() throws Exception {
+        assertOnlyTheLastIssuedInviteIsLive();
+    }
+
+    @Test
+    @DisplayName("segundo fator desligado duas vezes: as duas terminam")
+    void bothMfaRemovalsFinish() throws Exception {
+        mfas.save(UserMfa.builder().user(user).secretCipher("x").build());
+
+        race(label -> {
+            mfas.deleteByUserId(user.getId());
+            mfas.flush();
+        });
+
+        assertThat(mfas.findAll()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("teto de categoria retirado duas vezes: as duas terminam")
+    void bothBudgetRemovalsFinish() throws Exception {
+        UUID category = UUID.randomUUID();
+        budgets.save(CategoryBudget.builder().user(user).categoryId(category).monthlyLimit(BigDecimal.TEN).build());
+
+        race(label -> {
+            budgets.deleteByUserIdAndCategoryId(user.getId(), category);
+            budgets.flush();
+        });
+
+        assertThat(budgets.findAll()).isEmpty();
+    }
+
+    @Test
     @DisplayName("o que foi carregado e alterado antes da purga continua gerenciado")
     void entitiesLoadedBeforeThePurgeStayManaged() {
         UUID invite = saveInvite("vivo", now.plusDays(1)).getId();
@@ -141,19 +240,38 @@ class ExpiredPurgeTest {
 
     // --- apoio ---
 
+    private void assertOnlyTheLastIssuedInviteIsLive() throws Exception {
+        members.save(FamilyMember.builder().group(group).user(user)
+                .role(FamilyMember.Role.OWNER).shareScope(FamilyMember.ShareScope.TOTALS).build());
+        FamilyService family = new FamilyService(groups, members, invites, users, null, null, null, null);
+        Map<String, String> codes = new ConcurrentHashMap<>();
+
+        race(label -> {
+            codes.put(label, family.issueInvite(user.getEmail()).code());
+            invites.flush();
+        });
+
+        assertThat(invites.findAll()).extracting(FamilyInvite::getCodeHash)
+                .containsExactly(InviteCode.hash(codes.get("segunda")));
+    }
+
     /**
      * A primeira transação escreve e segura a confirmação; só depois de o banco
      * mostrar a segunda parada na mesma linha é que a primeira confirma.
      */
     private void race(Consumer<String> purgeAndSave) throws Exception {
+        race(() -> purgeAndSave.accept("primeira"), () -> purgeAndSave.accept("segunda"));
+    }
+
+    private void race(Runnable firstWork, Runnable secondWork) throws Exception {
         CountDownLatch written = new CountDownLatch(1);
         Future<?> first = pool.submit(() -> tx.executeWithoutResult(status -> {
-            purgeAndSave.accept("primeira");
+            firstWork.run();
             written.countDown();
             await(release);
         }));
         await(written);
-        Future<?> second = pool.submit(() -> tx.executeWithoutResult(status -> purgeAndSave.accept("segunda")));
+        Future<?> second = pool.submit(() -> tx.executeWithoutResult(status -> secondWork.run()));
         waitUntilOneIsBlocked();
         release.countDown();
 
