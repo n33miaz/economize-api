@@ -17,6 +17,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.Map;
@@ -181,10 +182,33 @@ class PluggyItemServiceTest {
                 "connector", Map.of("id", 201, "name", "Banco Inter")));
         when(pluggyItemRepository.saveAndFlush(any(PluggyItem.class)))
                 .thenThrow(new DataIntegrityViolationException("uq_pluggy_items_item_id"));
+        when(userRepository.existsById(user.getId())).thenReturn(true);
 
         assertThatThrownBy(() -> service.register(EMAIL, ITEM_ID))
                 .isInstanceOf(ResourceConflictException.class)
                 .hasMessageContaining("já está registrado");
+
+        verify(pluggyClient, never()).deleteItem(any(), any());
+    }
+
+    @Test
+    @DisplayName("registro de conta excluída não revoga o item que outra conta conseguiu gravar")
+    void registerShouldKeepItemStoredForSomebodyElse() {
+        when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user));
+        when(pluggyClient.isConfigured()).thenReturn(true);
+        // livre na checagem prévia; gravado por outra conta quando o insert falha
+        when(pluggyItemRepository.existsByItemId(ITEM_ID)).thenReturn(false, true);
+        when(pluggyClient.authenticate()).thenReturn("api-key");
+        when(pluggyClient.item("api-key", ITEM_ID)).thenReturn(Map.of(
+                "id", ITEM_ID, "clientUserId", user.getId().toString()));
+        when(pluggyItemRepository.saveAndFlush(any(PluggyItem.class)))
+                .thenThrow(new DataIntegrityViolationException("uq_pluggy_items_item_id"));
+        when(userRepository.existsById(user.getId())).thenReturn(false);
+
+        assertThatThrownBy(() -> service.register(EMAIL, ITEM_ID))
+                .isInstanceOf(ResponseStatusException.class);
+
+        verify(pluggyClient, never()).deleteItem(any(), any());
     }
 
     @Test
@@ -315,11 +339,13 @@ class PluggyItemServiceTest {
         when(pluggyItemRepository.saveAndFlush(any(PluggyItem.class)))
                 .thenThrow(new DataIntegrityViolationException("uq_pluggy_items_item_id"))
                 .thenAnswer(inv -> inv.getArgument(0));
+        when(userRepository.existsById(user.getId())).thenReturn(true);
 
         // não lança: a semente é idempotente e o segundo item continua entrando
         service.seedFromEnv(user, "api-key");
 
         verify(pluggyItemRepository, org.mockito.Mockito.times(2)).saveAndFlush(any(PluggyItem.class));
+        verify(pluggyClient, never()).deleteItem(any(), any());
     }
 
     @Test
