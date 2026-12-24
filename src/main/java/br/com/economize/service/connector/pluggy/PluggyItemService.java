@@ -13,7 +13,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Arrays;
 import java.util.List;
@@ -115,6 +117,10 @@ public class PluggyItemService {
                     saved.getConnectorName(), user.getId());
             return PluggyItemResponse.from(saved);
         } catch (DataIntegrityViolationException race) {
+            if (revokeIfOwnerIsGone(user, itemId)) {
+                // o 401 que o filtro dá ao token de uma conta que não existe mais
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+            }
             // duplo toque no onSuccess do widget dispara dois POST /items com o
             // mesmo itemId: entre o existsByItemId acima e este insert, o outro
             // gravou. O unique de item_id é a garantia real — a checagem prévia
@@ -182,12 +188,25 @@ public class PluggyItemService {
                 log.info("Item de env semeado para user={}: conector \"{}\"",
                         user.getId(), saved.getConnectorName());
             } catch (DataIntegrityViolationException race) {
+                if (revokeIfOwnerIsGone(user, itemId)) continue;
                 // duas syncs simultâneas do dono semeiam o mesmo id: quem perde
                 // a corrida apenas segue em frente. A semente é idempotente e
                 // nunca pode derrubar a sincronização inteira por causa disso.
                 log.info("Item de env já semeado por uma sincronização concorrente — seguindo");
             }
         }
+    }
+
+    /**
+     * A conta foi excluída enquanto o Pluggy respondia? Então o item que não
+     * coube em lugar nenhum é revogado aqui: a exclusão não o conheceu, e
+     * depois disto ninguém mais teria o id. Item gravado por outra conta fica.
+     */
+    private boolean revokeIfOwnerIsGone(User user, String itemId) {
+        if (userRepository.existsById(user.getId())) return false;
+        if (!pluggyItemRepository.existsByItemId(itemId)) pluggyItemRevoker.revoke(List.of(itemId));
+        log.info("Conexão descartada: a conta {} foi excluída durante o registro", user.getId());
+        return true;
     }
 
     /** Itens de env ainda não migrados — entram no itemCount do /status do dono. */
