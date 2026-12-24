@@ -18,8 +18,11 @@ public interface FamilyGroupRepository extends JpaRepository<FamilyGroup, UUID> 
     // existe rota que receba id de grupo.
 
     /**
-     * Trava a linha da casa até o fim da transação: a troca do convite é uma de
-     * cada vez. Vazio = a casa foi desfeita enquanto se esperava.
+     * Trava a linha da casa até o fim da transação: trocar o convite, desfazer a
+     * casa e excluir a conta do dono são um de cada vez. Quem usa trava a casa
+     * ANTES de mexer nos convites dela. No Postgres sai {@code for no key update},
+     * que não segura quem está entrando: a entrada marca o convite e só depois
+     * referencia a casa. Vazio = a casa foi desfeita enquanto se esperava.
      */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select g from FamilyGroup g where g.id = :id")

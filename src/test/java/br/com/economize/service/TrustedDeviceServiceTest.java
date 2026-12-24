@@ -129,7 +129,8 @@ class TrustedDeviceServiceTest {
         entityManager.flush();
 
         service.isTrusted(ana, hint(token));
-        entityManager.flush();
+        // gravado por UPDATE direto: relê do banco, e não do contexto
+        entityManager.clear();
 
         assertThat(deviceRepository.findAll().get(0).getLastUsedAt())
                 .isAfter(OffsetDateTime.now().minusMinutes(1));

@@ -21,6 +21,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -71,6 +72,7 @@ public class FamilyService {
     private final ConnectorAccountRepository connectorAccountRepository;
     private final BankTransactionRepository bankTransactionRepository;
     private final FamilyTransferService familyTransferService;
+    private final TransactionTemplate transaction;
     private final SecureRandom secureRandom = new SecureRandom();
 
     @Transactional(readOnly = true)
@@ -117,6 +119,10 @@ public class FamilyService {
      * dependências, mesmo com o {@code ON DELETE CASCADE} da V19: o H2 dos
      * testes monta o schema pelo mapeamento JPA, que não carrega a regra do
      * FK, e um efeito que só existe em produção é um efeito que ninguém testa.
+     *
+     * <p>A casa é travada antes dos convites, como na emissão e na exclusão da
+     * conta. Quem já marcou um convite termina de entrar e sai com os outros;
+     * quem chega depois não acha mais o convite.
      */
     @Transactional
     public void delete(String email) {
@@ -124,8 +130,8 @@ public class FamilyService {
         FamilyMember me = requireMembership(user.getId());
         requireOwner(me, "desfazer a casa");
 
-        FamilyGroup group = me.getGroup();
-        inviteRepository.deleteAll(inviteRepository.findAllByGroupId(group.getId()));
+        FamilyGroup group = lockHouse(me);
+        inviteRepository.deleteAllByGroupId(group.getId());
         List<FamilyMember> members = memberRepository.findAllByGroupIdOrderByJoinedAtAsc(group.getId());
         // desfazer a casa é todo mundo saindo ao mesmo tempo: cada membro perde
         // as marcas de Pix da casa nas PRÓPRIAS linhas (ver removeMember)
@@ -138,9 +144,17 @@ public class FamilyService {
     /**
      * Emite o convite. O código em claro sai daqui e de nenhum outro lugar: o
      * banco guarda só o hash, e o GET devolve o convite sem código.
+     *
+     * <p>A purga oportunista dos vencidos (sem job agendado no projeto) vem antes,
+     * em transação própria: ela tira convites de outras casas, e segurá-los com
+     * esta casa travada faria duas casas esperarem uma pela outra.
      */
-    @Transactional
     public FamilyResponses.InviteInfo issueInvite(String email) {
+        inviteRepository.deleteByExpiresAtBefore(OffsetDateTime.now(ZoneOffset.UTC));
+        return transaction.execute(status -> replaceInvite(email));
+    }
+
+    private FamilyResponses.InviteInfo replaceInvite(String email) {
         User user = requireUser(email);
         FamilyMember me = requireMembership(user.getId());
         requireOwner(me, "convidar para a casa");
@@ -149,22 +163,14 @@ public class FamilyService {
         // e no GET seguinte (do banco, TIMESTAMPTZ) — os dois têm que ser o
         // mesmo texto
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS);
-        // purga oportunista dos vencidos (sem job agendado no projeto) e, em
-        // seguida, o convite vivo anterior: um por casa de cada vez
-        inviteRepository.deleteByExpiresAtBefore(now);
-        UUID groupId = me.getGroup().getId();
-        inviteRepository.deleteByGroupIdAndUsedAtIsNull(groupId);
-        // Duas emissões ao mesmo tempo: a segunda espera a primeira confirmar e
-        // só então apaga o convite dela, que o DELETE de cima ainda não via. A
-        // trava vem depois dos convites, a mesma ordem da exclusão da conta e
-        // de desfazer a casa: na ordem contrária uma travaria a outra
-        groupRepository.lockById(groupId)
-                .orElseThrow(() -> new ResourceNotFoundException(NO_FAMILY_MESSAGE));
-        inviteRepository.deleteByGroupIdAndUsedAtIsNull(groupId);
+        // Um convite vivo por casa. De duas emissões ao mesmo tempo, a segunda
+        // espera aqui a primeira confirmar e só então apaga o convite dela
+        FamilyGroup group = lockHouse(me);
+        inviteRepository.deleteByGroupIdAndUsedAtIsNull(group.getId());
 
         String code = InviteCode.generate(secureRandom);
         FamilyInvite invite = inviteRepository.save(FamilyInvite.builder()
-                .group(me.getGroup())
+                .group(group)
                 .createdBy(user)
                 .codeHash(InviteCode.hash(code))
                 .expiresAt(now.plus(INVITE_TTL))
@@ -365,6 +371,15 @@ public class FamilyService {
         // amarrado à MINHA casa: id de membro de outra casa não existe para mim
         return memberRepository.findByIdAndGroupId(id, me.getGroup().getId())
                 .orElseThrow(() -> new ResourceNotFoundException(MEMBER_NOT_FOUND_MESSAGE));
+    }
+
+    /**
+     * A ordem das travas é uma só em todo lugar: a linha da casa, depois os
+     * convites dela. Desfeita a casa enquanto se esperava, é o 404 de sempre.
+     */
+    private FamilyGroup lockHouse(FamilyMember me) {
+        return groupRepository.lockById(me.getGroup().getId())
+                .orElseThrow(() -> new ResourceNotFoundException(NO_FAMILY_MESSAGE));
     }
 
     private void requireOwner(FamilyMember me, String action) {

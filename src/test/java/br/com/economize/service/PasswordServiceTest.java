@@ -300,6 +300,7 @@ class PasswordServiceTest {
         when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.of(user));
         service.forgotPassword(EMAIL);
         when(tokenRepository.findByTokenHash(anyString())).thenReturn(Optional.of(validToken()));
+        when(tokenRepository.claim(any(), any())).thenReturn(1);
 
         new TransactionTemplate(transactions)
                 .executeWithoutResult(status -> service.resetPassword("token-valido", "NovaSenha123"));
@@ -316,6 +317,7 @@ class PasswordServiceTest {
         when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.of(user));
         service.forgotPassword(EMAIL);
         when(tokenRepository.findByTokenHash(anyString())).thenReturn(Optional.of(validToken()));
+        when(tokenRepository.claim(any(), any())).thenReturn(1);
 
         new TransactionTemplate(transactions).executeWithoutResult(status -> {
             service.resetPassword("token-valido", "NovaSenha123");
@@ -371,14 +373,14 @@ class PasswordServiceTest {
                 .build();
         when(tokenRepository.findByTokenHash(PasswordService.sha256Hex(rawToken)))
                 .thenReturn(Optional.of(resetToken));
+        when(tokenRepository.claim(eq(resetToken.getId()), any())).thenReturn(1);
         when(passwordEncoder.encode("NovaSenha123")).thenReturn("$2a$10$novoHash");
 
         service.resetPassword(rawToken, "NovaSenha123");
 
         assertThat(user.getPassword()).isEqualTo("$2a$10$novoHash");
-        assertThat(resetToken.getUsedAt()).isNotNull();
         verify(userRepository).save(user);
-        verify(tokenRepository).save(resetToken);
+        verify(tokenRepository).claim(eq(resetToken.getId()), any());
         // redefinir pelo e-mail derruba as sessões emitidas com a senha antiga
         verify(sessionVersions).revokeAll(user);
     }

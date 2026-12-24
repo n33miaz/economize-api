@@ -136,8 +136,12 @@ public class PasswordService {
         user.setMustChangePassword(false);
         userRepository.save(user);
 
-        resetToken.setUsedAt(OffsetDateTime.now());
-        tokenRepository.save(resetToken);
+        // UPDATE condicional, não um set + save: se outro pedido usou, trocou ou
+        // purgou o token depois da leitura acima, a resposta é a de token
+        // inválido e a senha não muda (a exceção desfaz a transação)
+        if (tokenRepository.claim(resetToken.getId(), OffsetDateTime.now()) != 1) {
+            throw new IllegalArgumentException(INVALID_TOKEN_MESSAGE);
+        }
 
         // Quem redefine pelo e-mail costuma estar desconfiado de alguém: todo
         // token emitido com a senha antiga cai aqui, junto com os aparelhos

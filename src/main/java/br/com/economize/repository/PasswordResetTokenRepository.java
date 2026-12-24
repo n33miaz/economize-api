@@ -16,6 +16,15 @@ public interface PasswordResetTokenRepository extends JpaRepository<PasswordRese
 
     Optional<PasswordResetToken> findByTokenHash(String tokenHash);
 
+    // O uso do token, atômico, como o aceite do convite (FamilyInviteRepository):
+    // outro pedido pode tê-lo usado, trocado ou purgado depois da leitura. Zero
+    // linhas = o token não vale mais. O flush grava antes a senha nova: a conta
+    // é travada primeiro e o token depois, a mesma ordem da exclusão da conta
+    @Modifying(flushAutomatically = true)
+    @Query("update PasswordResetToken t set t.usedAt = :now "
+            + "where t.id = :id and t.usedAt is null and t.expiresAt > :now")
+    int claim(@Param("id") UUID id, @Param("now") OffsetDateTime now);
+
     // Um DELETE só, sem carregar as linhas, aqui e na purga: dois pedidos ao
     // mesmo tempo terminam os dois, e o que chega depois apenas não encontra
     // mais o que apagar

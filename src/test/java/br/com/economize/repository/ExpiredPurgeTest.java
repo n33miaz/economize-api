@@ -1,5 +1,6 @@
 package br.com.economize.repository;
 
+import br.com.economize.exception.ResourceNotFoundException;
 import br.com.economize.model.CategoryBudget;
 import br.com.economize.model.FamilyGroup;
 import br.com.economize.model.FamilyInvite;
@@ -9,8 +10,11 @@ import br.com.economize.model.TrustedDevice;
 import br.com.economize.model.User;
 import br.com.economize.model.UserMfa;
 import br.com.economize.security.SessionVersionService;
+import br.com.economize.service.PasswordService;
+import br.com.economize.service.TrustedDeviceService;
 import br.com.economize.service.family.FamilyService;
 import br.com.economize.service.family.InviteCode;
+import br.com.economize.service.mail.EmailSender;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -18,13 +22,18 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Duration;
 import java.time.OffsetDateTime;
+import java.util.HexFormat;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -33,9 +42,15 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 /**
  * A purga dos vencidos disputada por duas transações, no H2 da suíte. Cada uma
@@ -59,6 +74,7 @@ class ExpiredPurgeTest {
     @Autowired private FamilyMemberRepository members;
     @Autowired private UserMfaRepository mfas;
     @Autowired private CategoryBudgetRepository budgets;
+    @Autowired private BankTransactionRepository bankTransactions;
     @Autowired private UserRepository users;
     @Autowired private PlatformTransactionManager transactionManager;
     @Autowired private JdbcTemplate jdbc;
@@ -122,14 +138,22 @@ class ExpiredPurgeTest {
     }
 
     @Test
-    @DisplayName("convites da casa: as duas terminam e cada convite novo fica")
+    @DisplayName("convites da casa: a segunda nem espera, as duas terminam e cada convite novo fica")
     void bothFamilyInvitesAreKept() throws Exception {
         saveInvite("vencido", now.minusDays(1));
+        CountDownLatch written = new CountDownLatch(1);
 
-        race(hash -> {
-            invites.deleteByExpiresAtBefore(now);
-            saveInvite(hash, now.plusDays(1));
-        });
+        Future<?> first = pool.submit(() -> tx.executeWithoutResult(status -> {
+            purgeAndSaveInvite("primeira");
+            written.countDown();
+            await(release);
+        }));
+        await(written);
+        // a primeira ainda segura o vencido: a purga o deixa para ela
+        pool.submit(() -> tx.executeWithoutResult(status -> purgeAndSaveInvite("segunda")))
+                .get(PATIENCE_SECONDS, TimeUnit.SECONDS);
+        release.countDown();
+        first.get(PATIENCE_SECONDS, TimeUnit.SECONDS);
 
         assertThat(invites.findAll()).extracting(FamilyInvite::getCodeHash)
                 .containsExactlyInAnyOrder("primeira", "segunda");
@@ -220,6 +244,77 @@ class ExpiredPurgeTest {
     }
 
     @Test
+    @DisplayName("a casa é desfeita enquanto a purga de outra tira o convite vencido dela")
+    void houseIsUndoneDuringThePurge() throws Exception {
+        saveOwner();
+        saveInvite("vencido", now.minusDays(1));
+        FamilyService family = familyService();
+
+        race(() -> invites.deleteByExpiresAtBefore(now), () -> family.delete(user.getEmail()));
+
+        assertThat(groups.findAll()).isEmpty();
+        assertThat(members.findAll()).isEmpty();
+        assertThat(invites.findAll()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("aparelho esquecido enquanto a purga o tira: é o mesmo não encontrado")
+    void forgettingAPurgedDeviceIsNotFound() {
+        UUID device = saveDevice("vencido", now.minusDays(1)).getId();
+        TrustedDeviceService service = new TrustedDeviceService(users, devices, mock(EmailSender.class));
+
+        assertThatThrownBy(() -> race(
+                () -> devices.deleteByExpiresAtBefore(now), () -> service.forget(user.getEmail(), device)))
+                .hasCauseInstanceOf(ResourceNotFoundException.class);
+
+        assertThat(devices.findAll()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("aparelho conhecido entra enquanto se esquecem todos: o código é pedido, sem aviso")
+    void aDeviceBeingForgottenIsNotTrusted() throws Exception {
+        EmailSender mail = mock(EmailSender.class);
+        TrustedDeviceService service = new TrustedDeviceService(users, devices, mail);
+        String secret = tx.execute(status -> service.remember(user, "celular", "200.1.2.3"));
+        AtomicReference<Boolean> trusted = new AtomicReference<>();
+
+        race(() -> service.forgetAll(user.getEmail()), () -> trusted.set(service.isTrusted(user,
+                new TrustedDeviceService.DeviceHint(secret, "celular", "191.9.9.9"))));
+
+        assertThat(trusted.get()).isFalse();
+        assertThat(devices.findAll()).isEmpty();
+        verifyNoInteractions(mail);
+    }
+
+    @Test
+    @DisplayName("redefinir com um token que outro pedido acabou de trocar: token inválido, senha intacta")
+    void resettingWithAReplacedTokenIsRefused() {
+        saveToken(sha256("anterior"), now.plusDays(1));
+        PasswordService passwords = passwordService();
+
+        assertThatThrownBy(() -> race(
+                () -> tokens.deleteByUserIdAndUsedAtIsNull(user.getId()),
+                () -> passwords.resetPassword("anterior", "nova")))
+                .hasCauseInstanceOf(IllegalArgumentException.class);
+
+        assertThat(users.findById(user.getId()).orElseThrow().getPassword()).isEqualTo("x");
+    }
+
+    @Test
+    @DisplayName("o mesmo token usado duas vezes ao mesmo tempo: só a primeira senha vale")
+    void aTokenResetsThePasswordOnce() {
+        saveToken(sha256("token"), now.plusDays(1));
+        PasswordService passwords = passwordService();
+
+        assertThatThrownBy(() -> race(label -> passwords.resetPassword("token", label)))
+                .hasCauseInstanceOf(IllegalArgumentException.class);
+
+        assertThat(users.findById(user.getId()).orElseThrow().getPassword()).isEqualTo("hash de primeira");
+        assertThat(tokens.findAll()).singleElement()
+                .extracting(PasswordResetToken::getUsedAt).isNotNull();
+    }
+
+    @Test
     @DisplayName("o que foi carregado e alterado antes da purga continua gerenciado")
     void entitiesLoadedBeforeThePurgeStayManaged() {
         UUID invite = saveInvite("vivo", now.plusDays(1)).getId();
@@ -241,9 +336,8 @@ class ExpiredPurgeTest {
     // --- apoio ---
 
     private void assertOnlyTheLastIssuedInviteIsLive() throws Exception {
-        members.save(FamilyMember.builder().group(group).user(user)
-                .role(FamilyMember.Role.OWNER).shareScope(FamilyMember.ShareScope.TOTALS).build());
-        FamilyService family = new FamilyService(groups, members, invites, users, null, null, null, null);
+        saveOwner();
+        FamilyService family = familyService();
         Map<String, String> codes = new ConcurrentHashMap<>();
 
         race(label -> {
@@ -253,6 +347,27 @@ class ExpiredPurgeTest {
 
         assertThat(invites.findAll()).extracting(FamilyInvite::getCodeHash)
                 .containsExactly(InviteCode.hash(codes.get("segunda")));
+    }
+
+    private FamilyService familyService() {
+        return new FamilyService(groups, members, invites, users, null, null, bankTransactions, null, tx);
+    }
+
+    private PasswordService passwordService() {
+        PasswordEncoder encoder = mock(PasswordEncoder.class);
+        when(encoder.encode(any())).thenAnswer(call -> "hash de " + call.getArgument(0));
+        return new PasswordService(users, tokens, encoder, mock(EmailSender.class),
+                new SessionVersionService(users, devices), transactionManager, "http://localhost",
+                Duration.ofMinutes(2));
+    }
+
+    private static String sha256(String value) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /**
@@ -299,12 +414,22 @@ class ExpiredPurgeTest {
         }
     }
 
+    private void purgeAndSaveInvite(String hash) {
+        invites.deleteByExpiresAtBefore(now);
+        saveInvite(hash, now.plusDays(1));
+    }
+
     private void saveToken(String hash, OffsetDateTime expiresAt) {
         tokens.saveAndFlush(PasswordResetToken.builder().user(user).tokenHash(hash).expiresAt(expiresAt).build());
     }
 
-    private void saveDevice(String hash, OffsetDateTime expiresAt) {
-        devices.saveAndFlush(TrustedDevice.builder().user(user).tokenHash(hash).expiresAt(expiresAt).build());
+    private void saveOwner() {
+        members.save(FamilyMember.builder().group(group).user(user)
+                .role(FamilyMember.Role.OWNER).shareScope(FamilyMember.ShareScope.TOTALS).build());
+    }
+
+    private TrustedDevice saveDevice(String hash, OffsetDateTime expiresAt) {
+        return devices.saveAndFlush(TrustedDevice.builder().user(user).tokenHash(hash).expiresAt(expiresAt).build());
     }
 
     private FamilyInvite saveInvite(String hash, OffsetDateTime expiresAt) {

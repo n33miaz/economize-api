@@ -24,9 +24,12 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
@@ -41,6 +44,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -75,6 +79,9 @@ class FamilyServiceTest {
     private br.com.economize.repository.BankTransactionRepository bankTransactionRepository;
     @Mock
     private FamilyTransferService familyTransferService;
+
+    @Spy
+    private TransactionTemplate transaction = new TransactionTemplate(mock(PlatformTransactionManager.class));
 
     @InjectMocks
     private FamilyService service;
@@ -247,11 +254,11 @@ class FamilyServiceTest {
                 .isCloseTo(OffsetDateTime.now().plus(FamilyService.INVITE_TTL), within(5, ChronoUnit.SECONDS));
         assertThat(issued.expiresAt()).isEqualTo(stored.getExpiresAt());
 
-        // um convite vivo por casa: o anterior não usado sai antes do novo entrar,
-        // e de novo com a casa travada, quando já se vê o de outra emissão
-        InOrder order = inOrder(inviteRepository, groupRepository);
+        // a purga antes e fora da transação da emissão; depois, com a casa
+        // travada, o anterior não usado sai antes do novo entrar
+        InOrder order = inOrder(inviteRepository, groupRepository, transaction);
         order.verify(inviteRepository).deleteByExpiresAtBefore(any());
-        order.verify(inviteRepository).deleteByGroupIdAndUsedAtIsNull(casa.getId());
+        order.verify(transaction).execute(any());
         order.verify(groupRepository).lockById(casa.getId());
         order.verify(inviteRepository).deleteByGroupIdAndUsedAtIsNull(casa.getId());
         order.verify(inviteRepository).save(any());
@@ -429,12 +436,13 @@ class FamilyServiceTest {
     @DisplayName("Apagar a casa leva convites, membros e o grupo")
     void apagarLevaTudo() {
         anaEBiaNaCasa();
-        FamilyInvite invite = conviteVivo("DDDD5555");
-        when(inviteRepository.findAllByGroupId(casa.getId())).thenReturn(List.of(invite));
 
         service.delete(ANA);
 
-        verify(inviteRepository).deleteAll(List.of(invite));
+        // a casa travada antes dos convites, a ordem de emitir e de excluir a conta
+        InOrder order = inOrder(groupRepository, inviteRepository);
+        order.verify(groupRepository).lockById(casa.getId());
+        order.verify(inviteRepository).deleteAllByGroupId(casa.getId());
         verify(memberRepository).deleteAll(List.of(anaOwner, biaMember));
         verify(groupRepository).delete(casa);
         // desfeita a casa, ninguém mais tem "Pix da casa"

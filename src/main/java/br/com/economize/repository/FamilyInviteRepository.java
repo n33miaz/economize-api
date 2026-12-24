@@ -9,7 +9,6 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.OffsetDateTime;
-import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -40,19 +39,29 @@ public interface FamilyInviteRepository extends JpaRepository<FamilyInvite, UUID
     Optional<FamilyInvite> findFirstByGroupIdAndUsedAtIsNullAndExpiresAtAfterOrderByCreatedAtDesc(
             UUID groupId, OffsetDateTime now);
 
-    List<FamilyInvite> findAllByGroupId(UUID groupId);
+    // Desfazer a casa: todos os convites dela, com a casa já travada. Um DELETE
+    // só: a purga de outra casa pode tirar um vencido desta no meio
+    @Modifying
+    @Query("delete from FamilyInvite i where i.group.id = :groupId")
+    void deleteAllByGroupId(@Param("groupId") UUID groupId);
 
     // Um convite vivo por casa: emitir de novo apaga os não usados anteriores.
-    // O DELETE só vê o que já foi confirmado; quem segura duas emissões ao mesmo
-    // tempo é a trava da casa (FamilyGroupRepository.lockById)
+    // O DELETE só vê o que já foi confirmado: por isso vem depois da trava da
+    // casa (FamilyGroupRepository.lockById), que faz duas emissões irem uma de
+    // cada vez
     @Modifying
     @Query("delete from FamilyInvite i where i.group.id = :groupId and i.usedAt is null")
     void deleteByGroupIdAndUsedAtIsNull(@Param("groupId") UUID groupId);
 
     // Purga oportunista, como em password_reset_tokens: sem job agendado no
-    // projeto, é na emissão que os vencidos saem da tabela. Um DELETE só: duas
-    // purgas ao mesmo tempo terminam as duas
+    // projeto, é na emissão que os vencidos saem da tabela. Ela tira linhas de
+    // qualquer casa, e por isso não espera ninguém: o convite travado por outra
+    // transação fica para a próxima purga. Sem transação de quem chama, confirma
+    // sozinha, e não segura as linhas de outra casa
     @Modifying
-    @Query("delete from FamilyInvite i where i.expiresAt < :cutoff")
+    @Transactional
+    @Query(value = "delete from family_invites where id in "
+            + "(select id from family_invites where expires_at < :cutoff for update skip locked)",
+            nativeQuery = true)
     void deleteByExpiresAtBefore(@Param("cutoff") OffsetDateTime cutoff);
 }
