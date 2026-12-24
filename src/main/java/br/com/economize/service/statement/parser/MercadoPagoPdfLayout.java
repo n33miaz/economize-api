@@ -23,7 +23,7 @@ import java.util.regex.Pattern;
  *
  * <pre>
  *   Pagamento com QR Pix                            &lt;- começo da descrição
- *   01-08-2026 SUPERMERCADOS 170691932753 R$ -194,99 R$ 905,48
+ *   01-08-2026 SUPERMERCADOS 100000000001 R$ -194,99 R$ 905,48
  *   SEROPEDICA LTDA                                 &lt;- fim da descrição
  * </pre>
  *

@@ -195,7 +195,7 @@ final class MercadoPagoSettlementLayout {
             case STRING -> cell.getStringCellValue();
             case NUMERIC -> {
                 double v = cell.getNumericCellValue();
-                // ids longos chegam numéricos em algumas exportações; sem isto virariam "1.76548196337E11"
+                // ids longos chegam numéricos em algumas exportações; sem isto virariam "1.00000000009E11"
                 yield v == Math.rint(v) ? String.valueOf((long) v) : String.valueOf(v);
             }
             case BOOLEAN -> String.valueOf(cell.getBooleanCellValue());
