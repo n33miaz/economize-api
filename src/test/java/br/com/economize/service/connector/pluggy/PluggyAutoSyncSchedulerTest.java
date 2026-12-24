@@ -12,8 +12,14 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.core.env.MutablePropertySources;
+import org.springframework.core.env.PropertySource;
+import org.springframework.core.env.StandardEnvironment;
+import org.springframework.core.io.support.ResourcePropertySource;
 import org.springframework.scheduling.annotation.Scheduled;
 
+import java.io.IOException;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -198,5 +204,71 @@ class PluggyAutoSyncSchedulerTest {
         ConditionalOnProperty cond = PluggyAutoSyncScheduler.class.getAnnotation(ConditionalOnProperty.class);
         assertEquals("economize.pluggy.enabled", cond.name()[0]);
         assertEquals("true", cond.havingValue());
+    }
+
+    /**
+     * Contexto só com o agendador, sem as variáveis da máquina que roda o teste.
+     * Os mocks entram prontos: por {@code withBean}, a condição da classe seria
+     * avaliada antes de o arquivo de propriedades existir no contexto.
+     */
+    private ApplicationContextRunner contexto(PropertySource<?>... arquivos) {
+        return new ApplicationContextRunner()
+                .withInitializer(ctx -> {
+                    MutablePropertySources fontes = ctx.getEnvironment().getPropertySources();
+                    fontes.remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
+                    List.of(arquivos).forEach(fontes::addLast);
+                    ctx.getBeanFactory().registerSingleton("syncService", syncService);
+                    ctx.getBeanFactory().registerSingleton("pluggyItemRepository", pluggyItemRepository);
+                    ctx.getBeanFactory().registerSingleton("pluggyItemService", pluggyItemService);
+                })
+                .withUserConfiguration(PluggyAutoSyncScheduler.class);
+    }
+
+    /**
+     * Soma o application.properties de produção. Lido pelo caminho porque, no
+     * classpath de teste, o arquivo de mesmo nome dos testes vem na frente.
+     */
+    private ApplicationContextRunner contextoComArquivoDeProducao() throws IOException {
+        return contexto(new ResourcePropertySource("file:src/main/resources/application.properties"));
+    }
+
+    private void rodaAsDuasPassadasSemTocarEmNada(ApplicationContextRunner runner) {
+        runner.run(ctx -> {
+            PluggyAutoSyncScheduler agendador = ctx.getBean(PluggyAutoSyncScheduler.class);
+            agendador.scheduledSync();
+            agendador.scheduledRead();
+            verifyNoInteractions(syncService, pluggyItemRepository, pluggyItemService);
+        });
+    }
+
+    @Test
+    @DisplayName("so com PLUGGY_ENABLED=true a sync automatica nasce desligada e nenhuma passada roda")
+    void nasceDesligadaNoArquivoDeProducao() throws IOException {
+        rodaAsDuasPassadasSemTocarEmNada(contextoComArquivoDeProducao()
+                .withPropertyValues("PLUGGY_ENABLED=true"));
+    }
+
+    @Test
+    @DisplayName("sem a propriedade no ambiente, o padrao do proprio agendador tambem e desligado")
+    void nasceDesligadaSemAPropriedade() {
+        rodaAsDuasPassadasSemTocarEmNada(contexto()
+                .withPropertyValues("economize.pluggy.enabled=true"));
+    }
+
+    @Test
+    @DisplayName("PLUGGY_AUTO_SYNC_ENABLED=true liga as duas passadas")
+    void ligaPelaVariavel() throws IOException {
+        when(pluggyItemRepository.findUsersWithReadableItems()).thenReturn(List.of(user("a@x.com")));
+        when(syncService.sync(anyString(), anyInt(), anyBoolean())).thenReturn(ok(1));
+
+        contextoComArquivoDeProducao()
+                .withPropertyValues("PLUGGY_ENABLED=true", "PLUGGY_AUTO_SYNC_ENABLED=true")
+                .run(ctx -> {
+                    PluggyAutoSyncScheduler agendador = ctx.getBean(PluggyAutoSyncScheduler.class);
+                    agendador.scheduledSync();
+                    verify(syncService).sync("a@x.com", 90, true);
+                    agendador.scheduledRead();
+                    verify(syncService).sync("a@x.com", 90, false);
+                });
     }
 }

@@ -50,8 +50,10 @@ import java.util.List;
  * importação deduplica pelo id do Pluggy e o pedido de coleta respeita as 6
  * horas entre pedidos.
  *
- * <p>Só existe com o conector ligado ({@code PLUGGY_ENABLED}); e mesmo ligado
- * pode ser desligado pelo painel do Render ({@code PLUGGY_AUTO_SYNC_ENABLED}).
+ * <p><b>Nasce desligada.</b> Só existe com o conector ligado
+ * ({@code PLUGGY_ENABLED=true}) e, mesmo assim, nenhuma das duas passadas faz
+ * nada até quem cuida do servidor definir {@code PLUGGY_AUTO_SYNC_ENABLED=true}
+ * no ambiente. O botão não depende dessa variável.
  */
 @Slf4j
 @Component
@@ -69,7 +71,7 @@ public class PluggyAutoSyncScheduler {
 
     public PluggyAutoSyncScheduler(PluggySyncService syncService, PluggyItemRepository pluggyItemRepository,
                                    PluggyItemService pluggyItemService,
-                                   @Value("${economize.pluggy.auto-sync.enabled:true}") boolean enabled,
+                                   @Value("${economize.pluggy.auto-sync.enabled:false}") boolean enabled,
                                    @Value("${economize.pluggy.auto-sync.days:" + JANELA_PADRAO_DIAS + "}") int days) {
         this.syncService = syncService;
         this.pluggyItemRepository = pluggyItemRepository;
