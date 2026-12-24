@@ -215,7 +215,7 @@ public class AccountDataExporter {
     }
 
     /** Coluna fora da exportação? Pelo nome exato ou pelo jeito de segredo. */
-    static boolean isWithheld(String column) {
+    public static boolean isWithheld(String column) {
         String name = column.toLowerCase(Locale.ROOT);
         return WITHHELD_COLUMNS.contains(name) || SECRET_LIKE.matcher(name).matches();
     }
@@ -348,12 +348,16 @@ public class AccountDataExporter {
         }
         readme.append("\r\nO QUE NÃO ESTÁ AQUI, E POR QUÊ\r\n------------------------------\r\n")
                 .append("- Senha: guardamos só um resumo irreversível (hash); nem nós sabemos a senha.\r\n")
-                .append("- Chave de IA: fica cifrada e serve só para chamar o provedor em seu nome; quem tem\r\n")
-                .append("  a chave é você, no site do provedor.\r\n")
+                .append("- Chave de IA (e o final dela): fica cifrada e serve só para chamar o provedor em seu\r\n")
+                .append("  nome; quem tem a chave é você, no site do provedor.\r\n")
                 .append("- Segredo do autenticador e códigos de recuperação do 2FA: são a sua segunda chave;\r\n")
                 .append("  num arquivo que vai para e-mail ou nuvem, deixariam de proteger a conta.\r\n")
                 .append("- Hashes de convites, de chaves de integração, de aparelhos confiáveis, de links de\r\n")
                 .append("  redefinição de senha e do IP: são resumos irreversíveis, sem informação legível.\r\n")
+                .append("- Impressão digital (hash) dos arquivos de extrato enviados: serve só para reconhecer um\r\n")
+                .append("  arquivo repetido; o conteúdo lido dele está em lancamentos.csv.\r\n")
+                .append("- Controles internos de acesso: versão da sessão, último uso do autenticador e o aviso\r\n")
+                .append("  de troca de senha pendente. Só dizem ao servidor quando pedir um novo acesso.\r\n")
                 .append("- Dados de outros membros da casa: são deles, não seus.\r\n")
                 .append("- Categorias padrão do app e cotações de mercado: não são dados pessoais.\r\n");
         zip.putNextEntry(new ZipEntry("LEIA-ME.txt"));

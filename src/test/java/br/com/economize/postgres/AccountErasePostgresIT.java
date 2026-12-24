@@ -4,27 +4,54 @@ import br.com.economize.exception.ResourceConflictException;
 import br.com.economize.model.BankTransaction;
 import br.com.economize.model.User;
 import br.com.economize.repository.BankTransactionRepository;
+import br.com.economize.repository.ConnectorAccountRepository;
+import br.com.economize.repository.PluggyItemRepository;
+import br.com.economize.security.SessionVersionService;
+import br.com.economize.service.MfaService;
+import br.com.economize.service.connector.pluggy.PluggyClient;
+import br.com.economize.service.connector.pluggy.PluggyItemRevoker;
+import br.com.economize.service.connector.pluggy.PluggyItemService;
 import br.com.economize.service.privacy.AccountDataEraser;
 import br.com.economize.service.privacy.AccountDataExporter;
+import br.com.economize.service.privacy.AccountPrivacyService;
 import br.com.economize.service.privacy.SchemaTables;
+import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * Exclusão de conta (LGPD) contra as FKs de verdade.
@@ -38,8 +65,44 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DisplayName("Postgres: exclusão de conta apaga tudo da pessoa e nada dos outros")
 class AccountErasePostgresIT extends PostgresIntegrationBase {
 
+    private static final String ACCESS_CONTROLS = "- Controles internos de acesso";
+    private static final String HASHES = "- Hashes de convites";
+    private static final String AI_KEY = "- Chave de IA";
+    private static final String MFA = "- Segredo do autenticador";
+
+    /**
+     * Toda coluna do schema que a exportação retém, e o item do LEIA-ME que
+     * conta isso à pessoa. Coluna nova que caia no padrão de segredo falha aqui
+     * até alguém descrevê-la no LEIA-ME e nesta lista.
+     */
+    private static final Map<String, String> WITHHELD = Map.ofEntries(
+            Map.entry("family_invites.code_hash", HASHES),
+            Map.entry("integration_keys.key_hash", HASHES),
+            Map.entry("mfa_recovery_codes.code_hash", MFA),
+            Map.entry("password_reset_tokens.token_hash", HASHES),
+            Map.entry("statement_uploads.file_hash", "- Impressão digital (hash) dos arquivos de extrato"),
+            Map.entry("trusted_devices.last_ip_hash", HASHES),
+            Map.entry("trusted_devices.token_hash", HASHES),
+            Map.entry("user_ai_settings.api_key_cipher", AI_KEY),
+            Map.entry("user_ai_settings.api_key_last4", AI_KEY),
+            Map.entry("user_ai_settings.master_key_id", AI_KEY),
+            Map.entry("user_mfa.last_used_step", ACCESS_CONTROLS),
+            Map.entry("user_mfa.secret_cipher", MFA),
+            Map.entry("users.must_change_password", ACCESS_CONTROLS),
+            Map.entry("users.password", "- Senha"),
+            Map.entry("users.session_version", ACCESS_CONTROLS));
+
     @Autowired
     private AccountDataEraser eraser;
+
+    @Autowired
+    private PluggyItemRepository pluggyItemRepository;
+
+    @Autowired
+    private ConnectorAccountRepository connectorAccountRepository;
+
+    @Autowired
+    private EntityManager entityManager;
 
     @Autowired
     private SchemaTables tables;
@@ -183,21 +246,96 @@ class AccountErasePostgresIT extends PostgresIntegrationBase {
                     run, me.getId());
             jdbc.update("insert into sweep_run_items (run_id, transaction_id) values (?, ?)", run, myTx);
         });
+
+        Map<String, String> files = exportar(me);
+
+        assertThat(files.get("limpezas_lancamentos.csv")).contains(run.toString()).contains(myTx.toString());
+        assertThat(files.get("lancamentos.csv")).contains("MEU");
+    }
+
+    @Test
+    @DisplayName("toda coluna retida do schema real está descrita no LEIA-ME")
+    void everyWithheldColumnIsDescribed() throws Exception {
+        List<String> withheld = jdbc.query("""
+                select c.table_name, c.column_name
+                  from information_schema.columns c
+                  join information_schema.tables t
+                    on t.table_schema = c.table_schema and t.table_name = c.table_name
+                 where c.table_schema = 'public' and t.table_type = 'BASE TABLE'
+                """, (rs, i) -> AccountDataExporter.isWithheld(rs.getString("column_name"))
+                ? rs.getString("table_name") + "." + rs.getString("column_name") : "")
+                .stream().filter(name -> !name.isEmpty()).toList();
+
+        assertThat(withheld).containsExactlyInAnyOrderElementsOf(WITHHELD.keySet());
+        String readme = exportar(novoUsuario()).get("LEIA-ME.txt");
+        assertThat(new TreeMap<>(WITHHELD)).allSatisfy((column, item) ->
+                assertThat(readme).as(column).contains("\r\n" + item));
+    }
+
+    /**
+     * O registro começa depois de a exclusão ler as conexões e antes de ela
+     * apagar as linhas. Ou ele termina antes (e a exclusão o revoga), ou espera
+     * a trava, não tem mais dono e revoga o próprio item.
+     */
+    @Test
+    @DisplayName("banco conectado no meio da exclusão é revogado no agregador")
+    void bankLinkedDuringTheDeletionIsRevoked() throws Exception {
+        User me = novoUsuario();
+        String itemId = uuid().toString();
+        PluggyClient pluggy = mock(PluggyClient.class);
+        when(pluggy.isConfigured()).thenReturn(true);
+        when(pluggy.authenticate()).thenReturn("api-key");
+        when(pluggy.item("api-key", itemId)).thenReturn(Map.of("clientUserId", me.getId().toString()));
+        PluggyItemRevoker revoker = new PluggyItemRevoker(pluggy);
+        PluggyItemService items = new PluggyItemService(
+                pluggy, userRepository, pluggyItemRepository, connectorAccountRepository, revoker);
+        PasswordEncoder passwords = mock(PasswordEncoder.class);
+        when(passwords.matches(any(), any())).thenReturn(true);
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            AtomicReference<Future<?>> registration = new AtomicReference<>();
+            // revokeAll é o passo entre a leitura das conexões e o apagar das linhas
+            SessionVersionService sessions = mock(SessionVersionService.class);
+            doAnswer(call -> {
+                registration.set(pool.submit(() -> items.register(me.getEmail(), itemId)));
+                await().atMost(ESPERA_SEGUNDOS, TimeUnit.SECONDS)
+                        .until(() -> registration.get().isDone() || alguemEsperaTrava());
+                return null;
+            }).when(sessions).revokeAll(any());
+
+            new AccountPrivacyService(userRepository, passwords, mock(MfaService.class), sessions, eraser,
+                    new NamedParameterJdbcTemplate(jdbc), entityManager, tx.getTransactionManager(),
+                    new StaticListableBeanFactory(Map.of("revoker", revoker)).getBeanProvider(PluggyItemRevoker.class))
+                    .deleteAccount(me.getEmail(), "qualquer", null);
+
+            Throwable refused = catchThrowable(() -> registration.get().get(ESPERA_SEGUNDOS, TimeUnit.SECONDS));
+            verify(pluggy).deleteItem("api-key", itemId);
+            assertThat(refused).hasCauseInstanceOf(ResponseStatusException.class);
+            assertThat(rowsReferencing(me.getId())).isEmpty();
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    // --- apoio ---
+
+    private Map<String, String> exportar(User user) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-
-        new AccountDataExporter(jdbc.getDataSource(), tx.getTransactionManager(), tables).write(me.getId(), out);
-
+        new AccountDataExporter(jdbc.getDataSource(), tx.getTransactionManager(), tables).write(user.getId(), out);
         Map<String, String> files = new HashMap<>();
         try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(out.toByteArray()))) {
             for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
                 files.put(entry.getName(), new String(zip.readAllBytes(), StandardCharsets.UTF_8));
             }
         }
-        assertThat(files.get("limpezas_lancamentos.csv")).contains(run.toString()).contains(myTx.toString());
-        assertThat(files.get("lancamentos.csv")).contains("MEU");
+        return files;
     }
 
-    // --- apoio ---
+    private boolean alguemEsperaTrava() {
+        return Boolean.TRUE.equals(jdbc.queryForObject("select exists (select 1 from pg_stat_activity "
+                + "where datname = current_database() and wait_event_type = 'Lock')", Boolean.class));
+    }
 
     /** Toda coluna com FK para users(id), em todo o schema — e quantas linhas ainda apontam para a pessoa. */
     private Map<String, Integer> rowsReferencing(UUID userId) {
