@@ -1,5 +1,6 @@
 package br.com.economize.service.connector.pluggy;
 
+import br.com.economize.dto.account.AccountResponse;
 import br.com.economize.exception.ResourceConflictException;
 import br.com.economize.exception.ServiceUnavailableException;
 import br.com.economize.model.BankTransaction;
@@ -23,20 +24,26 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Sincroniza as conexões Pluggy DO USUÁRIO autenticado (tabela pluggy_items —
@@ -92,6 +99,12 @@ public class PluggySyncService {
      * ao lado do contexto do Spring.
      */
     private static final int MAX_SYNC_TRANSACTIONS = 15_000;
+
+    /** Casas decimais das colunas de valor de bank_transactions. */
+    private static final int AMOUNT_SCALE = 4;
+
+    /** Código ISO 4217, o que cabe na coluna da moeda original. */
+    private static final Pattern CURRENCY_CODE = Pattern.compile("[A-Z]{3}");
 
     private final PluggyClient pluggyClient;
     private final UserRepository userRepository;
@@ -276,8 +289,6 @@ public class PluggySyncService {
         CardCreditPool cardCredits = new CardCreditPool();
         List<ParsedTransaction> parsed = new ArrayList<>();
         int semConversao = 0;
-        // valor na moeda da compra das linhas convertidas, por id externo
-        Map<String, BigDecimal> originalAmounts = new HashMap<>();
         // a qual conexão cada conta de origem pertence: é por aqui que a
         // gravação reparte o lote em um upload por banco
         Map<UUID, BankStatementService.UploadSource> sourceByAccount = new HashMap<>();
@@ -311,13 +322,9 @@ public class PluggySyncService {
             ConnectorAccount origin = accountService.register(user, account.snapshot());
             sourceByAccount.put(origin.getId(), account.source());
             for (Map<String, Object> tx : raw) {
-                ParsedTransaction mapped = mapTransaction(tx, account.creditCard(), origin.getId(), cardCredits);
+                ParsedTransaction mapped = mapTransaction(tx, account, origin.getId(), cardCredits);
                 if (mapped == null) continue;
                 if (outraMoedaSemConversao(tx, account.currency())) semConversao++;
-                BigDecimal original = signedAmount(tx, account.creditCard());
-                if (original.compareTo(mapped.getAmount()) != 0) {
-                    originalAmounts.put(mapped.getExternalId(), original);
-                }
                 if (account.creditCard() && mapped.isInternalTransfer()) {
                     cardCredits.offer(mapped.getAmount());
                 }
@@ -344,7 +351,7 @@ public class PluggySyncService {
                 parsed.size(), from, to, lidos.size(), user.getId(), puladas.size());
         BankStatementService.ImportResult result =
                 bankStatementService.importFromConnector(user, StatementFormat.PLUGGY,
-                        matchEarlierAmounts(user, parsed, originalAmounts), sourceByAccount);
+                        matchEarlierAmounts(user, parsed), sourceByAccount);
 
         // As faturas do provedor vêm DEPOIS do extrato e nunca o derrubam:
         // extrato é o produto, fatura é enriquecimento. Foi assim que o
@@ -400,8 +407,9 @@ public class PluggySyncService {
         return sourceOf(item).name();
     }
 
-    private ParsedTransaction mapTransaction(Map<String, Object> tx, boolean creditCard,
+    private ParsedTransaction mapTransaction(Map<String, Object> tx, SyncAccount account,
                                              java.util.UUID accountId, CardCreditPool cardCredits) {
+        boolean creditCard = account.creditCard();
         Object id = tx.get("id");
         Object amountRaw = tx.get("amount");
         Object dateRaw = tx.get("date");
@@ -417,7 +425,9 @@ public class PluggySyncService {
         // entra normalmente — o risco aqui é duplicata, não vazamento.
         if ("PENDING".equalsIgnoreCase(String.valueOf(tx.get("status")))) return null;
 
-        BigDecimal amount = inAccountCurrency(signedAmount(tx, creditCard), tx.get("amountInAccountCurrency"));
+        BigDecimal original = signedAmount(tx, creditCard);
+        BigDecimal amount = inAccountCurrency(original, tx.get("amountInAccountCurrency"));
+        String originalCurrency = originalCurrency(tx, original, account.currency());
         String type;
         if (amount.signum() != 0) {
             // mesmo critério dos parsers: o sinal é a fonte confiável
@@ -448,7 +458,30 @@ public class PluggySyncService {
                 // a origem viaja com a linha até a gravação: depois dela ninguém
                 // mais saberia de qual conta a transação veio (EC-113)
                 .accountId(accountId)
+                .originalAmount(originalCurrency == null ? null : atColumnScale(original))
+                .originalCurrency(originalCurrency)
                 .build();
+    }
+
+    /**
+     * A moeda da compra, quando o lançamento foi convertido dela para a moeda
+     * da conta; nulo quando não houve conversão ou a moeda não é legível.
+     */
+    private static String originalCurrency(Map<String, Object> tx, BigDecimal original, String accountCurrency) {
+        String currency = text(tx.get("currencyCode"));
+        if (currency == null || original.signum() == 0
+                || convertedOrNull(tx.get("amountInAccountCurrency")) == null) return null;
+        currency = currency.toUpperCase(Locale.ROOT);
+        return CURRENCY_CODE.matcher(currency).matches() && !currency.equalsIgnoreCase(accountCurrency)
+                ? currency : null;
+    }
+
+    /**
+     * O valor como a coluna o guarda. Sem isto o banco arredonda sozinho, e a
+     * comparação seguinte com a linha gravada usa um número que não está lá.
+     */
+    private static BigDecimal atColumnScale(BigDecimal value) {
+        return value.scale() > AMOUNT_SCALE ? value.setScale(AMOUNT_SCALE, RoundingMode.HALF_UP) : value;
     }
 
     /** O {@code amount} do provedor, na moeda da compra, com o sinal da carteira. */
@@ -485,7 +518,7 @@ public class PluggySyncService {
         String raw = text(convertedRaw);
         if (raw == null) return null;
         try {
-            return new BigDecimal(raw);
+            return atColumnScale(new BigDecimal(raw));
         } catch (NumberFormatException e) {
             return null;
         }
@@ -505,25 +538,25 @@ public class PluggySyncService {
     }
 
     /**
-     * Reconhece a compra em outra moeda que foi gravada pelo valor original,
-     * antes de a sincronização usar o valor convertido.
+     * Reconhece a compra em outra moeda já gravada com um valor diferente do
+     * convertido de agora: pelo valor original, antes de a sincronização usar o
+     * convertido, ou convertida por outra cotação.
      *
      * <p>Com o mesmo id externo a importação já a reconhece. Ao revincular um
      * banco os ids mudam, e a importação casa por dia e valor: o convertido não
      * encontra a linha antiga e a compra entraria de novo. Aqui, a convertida
-     * que não casa pelo valor novo e casa exatamente (dia, valor original e
-     * descrição normalizada) com uma linha gravada segue com o valor original,
-     * e a importação a descarta como já conhecida. A linha gravada não muda.
+     * que não casa pelo valor novo e casa com uma linha gravada pelo dia, pelo
+     * valor original e pela descrição normalizada segue com o valor da linha, e
+     * a importação a descarta como já conhecida. A linha gravada não muda.
      *
      * <p>Cada linha gravada serve a UMA compra, e a ordem é a da importação:
      * id externo, casamento exato e só então a aproximação por dia e valor.
      */
-    private List<ParsedTransaction> matchEarlierAmounts(User user, List<ParsedTransaction> parsed,
-                                                        Map<String, BigDecimal> originalAmounts) {
-        if (originalAmounts.isEmpty()) return parsed;
+    private List<ParsedTransaction> matchEarlierAmounts(User user, List<ParsedTransaction> parsed) {
         List<LocalDate> days = parsed.stream()
-                .filter(tx -> originalAmounts.containsKey(tx.getExternalId()))
+                .filter(tx -> tx.getOriginalAmount() != null)
                 .map(tx -> utcDay(tx.getDate())).sorted().toList();
+        if (days.isEmpty()) return parsed;
         List<BankTransaction> stored = bankTransactionRepository
                 .findAllByUserIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(user.getId(),
                         days.get(0).atStartOfDay().atOffset(ZoneOffset.UTC),
@@ -532,52 +565,80 @@ public class PluggySyncService {
         Map<String, ParsedTransaction> pending = new LinkedHashMap<>();
         parsed.forEach(tx -> pending.putIfAbsent(tx.getExternalId(), tx));
         Set<String> incomingIds = new HashSet<>(pending.keySet());
-        Map<String, List<BankTransaction>> available = new HashMap<>();
+        Map<LocalDate, List<BankTransaction>> available = new HashMap<>();
         for (BankTransaction row : stored) {
             if (incomingIds.contains(row.getTransactionId())) {
                 pending.remove(row.getTransactionId());
             } else {
-                available.computeIfAbsent(dayAmountKey(row.getDate(), row.getAmount()), k -> new ArrayList<>())
-                        .add(row);
+                available.computeIfAbsent(utcDay(row.getDate()), k -> new ArrayList<>()).add(row);
             }
         }
 
-        pending.values().removeIf(tx -> takeExact(available, tx, tx.getAmount()));
-        pending.keySet().retainAll(originalAmounts.keySet());
-        pending.values().removeIf(tx -> take(available, tx, tx.getAmount(), row -> row.getAccountId() == null
-                || row.getAccountId().equals(tx.getAccountId())));
-        pending.values().removeIf(tx -> !takeExact(available, tx, originalAmounts.get(tx.getExternalId())));
+        pending.values().removeIf(tx -> take(available, tx,
+                row -> sameAmount(row, tx) && sameDescription(row, tx)) != null);
+        pending.values().removeIf(tx -> tx.getOriginalAmount() == null);
+        pending.values().removeIf(tx -> take(available, tx,
+                row -> sameAmount(row, tx) && sameOrNoAccount(row, tx)) != null);
+        if (pending.isEmpty()) return parsed;
+
+        // Revincular um banco pode criar uma conta nova: a linha da mesma compra
+        // fica na antiga, que já não tem conexão. Conta ainda ligada é outra
+        Set<UUID> unlinked = accountService.list(user.getEmail()).stream()
+                .filter(account -> !account.linked())
+                .map(AccountResponse::id)
+                .collect(Collectors.toSet());
+        Map<String, BigDecimal> storedAmounts = new HashMap<>();
+        for (ParsedTransaction tx : pending.values()) {
+            BankTransaction row = take(available, tx, candidate -> sameOriginalAmount(candidate, tx)
+                    && sameDescription(candidate, tx)
+                    && (sameOrNoAccount(candidate, tx) || unlinked.contains(candidate.getAccountId())));
+            if (row != null) storedAmounts.put(tx.getExternalId(), row.getAmount());
+        }
 
         return parsed.stream()
-                .map(tx -> pending.containsKey(tx.getExternalId())
-                        ? tx.toBuilder().amount(originalAmounts.get(tx.getExternalId())).build()
+                .map(tx -> storedAmounts.containsKey(tx.getExternalId())
+                        ? tx.toBuilder().amount(storedAmounts.get(tx.getExternalId())).build()
                         : tx)
                 .toList();
     }
 
-    /** Mesmo dia, mesmo valor e mesma descrição normalizada. */
-    private static boolean takeExact(Map<String, List<BankTransaction>> available, ParsedTransaction tx,
-                                     BigDecimal amount) {
-        return take(available, tx, amount, row -> row.getNormalizedDescription() != null
+    private static boolean sameAmount(BankTransaction row, ParsedTransaction tx) {
+        return row.getAmount().compareTo(tx.getAmount()) == 0;
+    }
+
+    /**
+     * A linha que guarda o valor original responde por ele e pela moeda dela; a
+     * que não guarda pode ser a compra gravada antes da conversão.
+     */
+    private static boolean sameOriginalAmount(BankTransaction row, ParsedTransaction tx) {
+        if (row.getOriginalAmount() == null) return row.getAmount().compareTo(tx.getOriginalAmount()) == 0;
+        return tx.getOriginalCurrency().equals(row.getOriginalCurrency())
+                && row.getOriginalAmount().compareTo(tx.getOriginalAmount()) == 0;
+    }
+
+    private static boolean sameDescription(BankTransaction row, ParsedTransaction tx) {
+        return row.getNormalizedDescription() != null
                 && !row.getNormalizedDescription().isBlank()
-                && row.getNormalizedDescription().equals(DescriptionNormalizer.normalize(tx.getDescription())));
+                && row.getNormalizedDescription().equals(DescriptionNormalizer.normalize(tx.getDescription()));
     }
 
-    /** Usa a primeira linha gravada que serve, tirando-a das disponíveis. */
-    private static boolean take(Map<String, List<BankTransaction>> available, ParsedTransaction tx,
-                                BigDecimal amount, Predicate<BankTransaction> accepted) {
-        List<BankTransaction> rows = available.getOrDefault(dayAmountKey(tx.getDate(), amount), List.of());
-        for (int i = 0; i < rows.size(); i++) {
-            if (accepted.test(rows.get(i))) {
-                rows.remove(i);
-                return true;
-            }
-        }
-        return false;
+    private static boolean sameOrNoAccount(BankTransaction row, ParsedTransaction tx) {
+        return row.getAccountId() == null || row.getAccountId().equals(tx.getAccountId());
     }
 
-    private static String dayAmountKey(OffsetDateTime date, BigDecimal amount) {
-        return utcDay(date) + "|" + amount.stripTrailingZeros().toPlainString();
+    /**
+     * Tira das disponíveis a linha do dia que serve, ou nulo. A preferência é a
+     * da importação: a mesma conta, depois a sem conta, por último outra aceita.
+     */
+    private static BankTransaction take(Map<LocalDate, List<BankTransaction>> available, ParsedTransaction tx,
+                                        Predicate<BankTransaction> accepted) {
+        List<BankTransaction> rows = available.getOrDefault(utcDay(tx.getDate()), List.of());
+        BankTransaction chosen = rows.stream().filter(accepted)
+                .min(Comparator.comparingInt(row -> Objects.equals(row.getAccountId(), tx.getAccountId()) ? 0
+                        : row.getAccountId() == null ? 1 : 2))
+                .orElse(null);
+        if (chosen != null) rows.removeIf(row -> row == chosen);
+        return chosen;
     }
 
     private static LocalDate utcDay(OffsetDateTime date) {

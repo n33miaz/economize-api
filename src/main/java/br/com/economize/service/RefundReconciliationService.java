@@ -161,6 +161,7 @@ public class RefundReconciliationService {
             if (nome == null) continue;
 
             BankTransaction compra = null;
+            boolean compraExata = false;
             for (BankTransaction candidata : todas) {
                 if (foraDaVarredura(candidata) || candidata.getAmount().signum() >= 0) continue;
                 if (consumidos.contains(candidata.getId())) continue;
@@ -173,15 +174,22 @@ public class RefundReconciliationService {
                         candidata.getDate().toLocalDate())) > JANELA_NOMEADA_DIAS) continue;
                 if (!CounterpartyMatcher.normalize(candidata.getDescription())
                         .contains(CounterpartyMatcher.normalize(nome))) continue;
-                // A compra mais RECENTE que ainda cabe: quem compra duas vezes
-                // na mesma loja recebe de volta a compra mais próxima
-                if (compra == null || candidata.getDate().isAfter(compra.getDate())) {
+                // O mesmo valor na moeda da compra diz QUAL delas voltou. Sem
+                // ele, a compra mais RECENTE que ainda cabe: quem compra duas
+                // vezes na mesma loja recebe de volta a compra mais próxima
+                boolean exata = mesmoValorOriginal(credito, candidata) && mesmaConta(credito, candidata);
+                if (compra == null || (exata && !compraExata)
+                        || (exata == compraExata && candidata.getDate().isAfter(compra.getDate()))) {
                     compra = candidata;
+                    compraExata = exata;
                 }
             }
             if (compra == null) continue;
 
-            int comparacao = credito.getAmount().compareTo(compra.getAmount().abs());
+            // Mesmo dinheiro na moeda da compra é estorno INTEIRO, qualquer que
+            // seja a cotação de cada dia
+            int comparacao = mesmoValorOriginal(credito, compra)
+                    ? 0 : credito.getAmount().compareTo(compra.getAmount().abs());
             if (comparacao > 0) {
                 // Crédito MAIOR que a compra citada: não é o estorno dela.
                 // Marcar aqui somaria errado nas duas pontas
@@ -227,10 +235,24 @@ public class RefundReconciliationService {
 
             consumidos.add(compra.getId());
             consumidos.add(credito.getId());
-            pares.add(new Pair(compra.getId(), credito.getId(), credito.getAmount().abs(),
-                    compra.getDate().toLocalDate().toString(),
-                    credito.getDate().toLocalDate().toString(),
-                    compra.getDescription(), credito.getDescription()));
+            pares.add(parInteiro(user, compra, credito));
+        }
+
+        // Depois, os que não nomeiam mas têm o mesmo valor na moeda da compra:
+        // os convertidos podem diferir, e o agrupamento abaixo não os juntaria
+        for (BankTransaction credito : todas) {
+            if (credito.getAmount().signum() <= 0 || credito.getOriginalAmount() == null) continue;
+            if (foraDaVarredura(credito) && !aguardaCompra(credito)) continue;
+            if (consumidos.contains(credito.getId()) || !pareceEstorno(credito)) continue;
+            for (BankTransaction candidata : todas) {
+                if (foraDaVarredura(candidata) || consumidos.contains(candidata.getId())) continue;
+                if (!mesmoValorOriginal(credito, candidata)
+                        || !cabeNoParPorValor(credito, candidata, abatidoAgora)) continue;
+                consumidos.add(candidata.getId());
+                consumidos.add(credito.getId());
+                pares.add(parInteiro(user, candidata, credito));
+                break;
+            }
         }
         for (List<BankTransaction> mesmoValor : porValor.values()) {
             if (mesmoValor.size() < 2) continue;
@@ -243,25 +265,7 @@ public class RefundReconciliationService {
                 BankTransaction compra = null;
                 for (BankTransaction candidata : compras) {
                     if (consumidos.contains(candidata.getId())) continue;
-                    // Compra já abatida em parte não vale mais o valor bruto:
-                    // o crédito do tamanho dela inteira deixou de ser par
-                    // exato, e sem par exato não marca
-                    if (restante(candidata, abatidoAgora)
-                            .compareTo(candidata.getAmount().abs()) != 0) continue;
-                    long dias = Math.abs(ChronoUnit.DAYS.between(
-                            credito.getDate().toLocalDate(), candidata.getDate().toLocalDate()));
-                    // A compra vem ANTES do estorno, nunca depois: dinheiro não
-                    // volta de uma compra que ainda não aconteceu
-                    boolean naOrdem = !candidata.getDate().isAfter(credito.getDate());
-                    // Valor igual em contas DIFERENTES é coincidência: o estorno
-                    // de uma compra volta para a conta em que ela foi feita. Sem
-                    // isto, o estorno de 50,00 do cartão apagava o mercado de
-                    // 50,00 pago no débito. Só barra quando os DOIS lados dizem
-                    // a conta — linha de arquivo antigo não tem, e segue como era
-                    boolean mesmaConta = credito.getAccountId() == null
-                            || candidata.getAccountId() == null
-                            || credito.getAccountId().equals(candidata.getAccountId());
-                    if (dias <= JANELA_DIAS && naOrdem && mesmaConta) {
+                    if (cabeNoParPorValor(credito, candidata, abatidoAgora)) {
                         compra = candidata;
                         break;
                     }
@@ -271,10 +275,7 @@ public class RefundReconciliationService {
                 // receita real da soma
                 if (compra == null) continue;
                 compras.remove(compra);
-                pares.add(new Pair(compra.getId(), credito.getId(), credito.getAmount().abs(),
-                        compra.getDate().toLocalDate().toString(),
-                        credito.getDate().toLocalDate().toString(),
-                        compra.getDescription(), credito.getDescription()));
+                pares.add(parInteiro(user, compra, credito));
             }
         }
 
@@ -320,6 +321,62 @@ public class RefundReconciliationService {
         log.info("Varredura de estornos: {} par(es), volume {}, dryRun={}, user={}",
                 pares.size(), volume, dryRun, user.getId());
         return new Outcome(todas.size(), pares.size(), volume, dryRun, pares, parciais);
+    }
+
+    /**
+     * O par de um estorno inteiro, pelo valor da COMPRA: é ele que deixa de
+     * contar como gasto. O crédito só difere dela em compra de outra moeda,
+     * quando a cotação dos dois dias não é a mesma. A diferença segue o
+     * excedente do parcial: fora das somas, dita no log e derivável do vínculo.
+     */
+    private static Pair parInteiro(User user, BankTransaction compra, BankTransaction credito) {
+        BigDecimal valor = compra.getAmount().abs();
+        BigDecimal diferenca = credito.getAmount().subtract(valor);
+        if (diferenca.signum() != 0) {
+            log.warn("Estorno inteiro em outra moeda: crédito {} de {}, compra {} de {}, "
+                            + "diferença de cotação {} fora das somas, user={}",
+                    credito.getId(), credito.getAmount(), compra.getId(), valor, diferenca, user.getId());
+        }
+        return new Pair(compra.getId(), credito.getId(), valor,
+                compra.getDate().toLocalDate().toString(),
+                credito.getDate().toLocalDate().toString(),
+                compra.getDescription(), credito.getDescription());
+    }
+
+    /**
+     * As duas linhas são o mesmo dinheiro na moeda da compra: mesma moeda,
+     * valores originais iguais e opostos. Linha sem valor original nunca é.
+     */
+    private static boolean mesmoValorOriginal(BankTransaction credito, BankTransaction compra) {
+        return credito.getOriginalAmount() != null && compra.getOriginalAmount() != null
+                && credito.getOriginalCurrency() != null
+                && credito.getOriginalCurrency().equals(compra.getOriginalCurrency())
+                && credito.getOriginalAmount().compareTo(compra.getOriginalAmount().negate()) == 0;
+    }
+
+    /**
+     * Valor igual em contas DIFERENTES é coincidência: o estorno de uma compra
+     * volta para a conta em que ela foi feita. Sem isto, o estorno de 50,00 do
+     * cartão apagava o mercado de 50,00 pago no débito. Só barra quando os DOIS
+     * lados dizem a conta — linha de arquivo antigo não tem, e segue como era.
+     */
+    private static boolean mesmaConta(BankTransaction credito, BankTransaction compra) {
+        return credito.getAccountId() == null || compra.getAccountId() == null
+                || credito.getAccountId().equals(compra.getAccountId());
+    }
+
+    /** Além do valor, o que o par sem nome exige: compra intacta, perto, antes e na mesma conta. */
+    private static boolean cabeNoParPorValor(BankTransaction credito, BankTransaction compra,
+                                             Map<UUID, BigDecimal> abatidoAgora) {
+        // Compra já abatida em parte não vale mais o valor bruto: o crédito do
+        // tamanho dela inteira deixou de ser par exato, e sem par exato não marca
+        if (restante(compra, abatidoAgora).compareTo(compra.getAmount().abs()) != 0) return false;
+        // A compra vem ANTES do estorno, nunca depois: dinheiro não volta de uma
+        // compra que ainda não aconteceu
+        if (compra.getDate().isAfter(credito.getDate())) return false;
+        long dias = Math.abs(ChronoUnit.DAYS.between(
+                credito.getDate().toLocalDate(), compra.getDate().toLocalDate()));
+        return dias <= JANELA_DIAS && mesmaConta(credito, compra);
     }
 
     /**

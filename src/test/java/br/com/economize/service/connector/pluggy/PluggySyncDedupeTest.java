@@ -1,5 +1,6 @@
 package br.com.economize.service.connector.pluggy;
 
+import br.com.economize.dto.account.AccountResponse;
 import br.com.economize.model.BankTransaction;
 import br.com.economize.model.ConnectorAccount;
 import br.com.economize.model.PluggyItem;
@@ -393,6 +394,122 @@ class PluggySyncDedupeTest {
             assertThat(tx.getTransactionId()).isEqualTo("PLUGGY-new");
             assertThat(tx.getAmount()).isEqualByComparingTo("-55.00");
         });
+    }
+
+    @Test
+    @DisplayName("a compra convertida é gravada com o valor e a moeda originais")
+    void convertedPurchaseIsStoredWithItsOriginalAmount() {
+        cardOnlySync(List.of(foreignPurchase("new")));
+        emptyWindow();
+
+        service.sync(EMAIL, 90);
+
+        assertThat(savedRows()).singleElement().satisfies(tx -> {
+            assertThat(tx.getAmount()).isEqualByComparingTo("-55.00");
+            assertThat(tx.getOriginalAmount()).isEqualByComparingTo("-10.00");
+            assertThat(tx.getOriginalCurrency()).isEqualTo("USD");
+        });
+    }
+
+    @Test
+    @DisplayName("linha de outra conta ainda vinculada não é a compra convertida: ela entra")
+    void earlierAmountOfAnotherLinkedAccountIsNotUsed() {
+        cardOnlySync(List.of(foreignPurchase("new")));
+        BankTransaction outraConta = existing("PLUGGY-b1", "LOJA EXEMPLO", "-10.00", LocalDate.of(2026, 8, 12));
+        outraConta.setAccountId(otherAccount(true));
+        storedWindow(outraConta);
+
+        PluggySyncService.SyncResult sync = service.sync(EMAIL, 90);
+
+        assertThat(sync.result().reconciled()).isZero();
+        assertThat(savedRows()).singleElement()
+                .satisfies(tx -> assertThat(tx.getAmount()).isEqualByComparingTo("-55.00"));
+    }
+
+    @Test
+    @DisplayName("revínculo que criou conta nova: a linha da conta desvinculada ainda é reconhecida")
+    void earlierAmountOfAnUnlinkedAccountStillMatches() {
+        cardOnlySync(List.of(foreignPurchase("new")));
+        BankTransaction contaAntiga = existing("PLUGGY-old", "LOJA EXEMPLO", "-10.00", LocalDate.of(2026, 8, 12));
+        contaAntiga.setAccountId(otherAccount(false));
+        storedWindow(contaAntiga);
+
+        PluggySyncService.SyncResult sync = service.sync(EMAIL, 90);
+
+        assertThat(sync.result().reconciled()).isEqualTo(1);
+        assertThat(savedRows()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("linha que declara outra moeda não é a compra convertida, mesmo com o mesmo número")
+    void earlierAmountOfAnotherCurrencyIsNotUsed() {
+        cardOnlySync(List.of(foreignPurchase("new")));
+        BankTransaction emEuro = existing("PLUGGY-old", "LOJA EXEMPLO", "-10.00", LocalDate.of(2026, 8, 12));
+        emEuro.setOriginalAmount(new BigDecimal("-10.00"));
+        emEuro.setOriginalCurrency("EUR");
+        storedWindow(emEuro);
+
+        service.sync(EMAIL, 90);
+
+        assertThat(savedRows()).singleElement()
+                .satisfies(tx -> assertThat(tx.getAmount()).isEqualByComparingTo("-55.00"));
+    }
+
+    @Test
+    @DisplayName("revínculo com outra cotação: o valor original gravado reconhece a compra")
+    void relinkedPurchaseWithAnotherRateMatchesByOriginalAmount() {
+        cardOnlySync(List.of(foreignPurchase("new")));
+        BankTransaction gravada = existing("PLUGGY-old", "LOJA EXEMPLO", "-54.70", LocalDate.of(2026, 8, 12));
+        gravada.setOriginalAmount(new BigDecimal("-10.0000"));
+        gravada.setOriginalCurrency("USD");
+        storedWindow(gravada);
+
+        PluggySyncService.SyncResult sync = service.sync(EMAIL, 90);
+
+        assertThat(sync.result().reconciled()).isEqualTo(1);
+        assertThat(savedRows()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("a compra nacional usa a linha da própria conta e não libera a de outra para a convertida")
+    void rowOfTheSameAccountIsUsedFirst() {
+        cardOnlySync(List.of(
+                Map.of("id", "nacional", "amount", "10.00", "date", "2026-08-12", "description", "LOJA EXEMPLO"),
+                foreignPurchase("new")));
+        BankTransaction outraConta = existing("PLUGGY-b1", "LOJA EXEMPLO", "-10.00", LocalDate.of(2026, 8, 12));
+        outraConta.setAccountId(otherAccount(true));
+        BankTransaction mesmaConta = existing("PLUGGY-old", "LOJA EXEMPLO", "-10.00", LocalDate.of(2026, 8, 12));
+        mesmaConta.setAccountId(accountIds.computeIfAbsent("acc-card", k -> UUID.randomUUID()));
+        storedWindow(outraConta, mesmaConta);
+
+        service.sync(EMAIL, 90);
+
+        assertThat(savedRows()).singleElement().satisfies(tx -> {
+            assertThat(tx.getTransactionId()).isEqualTo("PLUGGY-new");
+            assertThat(tx.getAmount()).isEqualByComparingTo("-55.00");
+        });
+    }
+
+    @Test
+    @DisplayName("valor convertido com casas a mais: no revínculo casa com o que a coluna guardou")
+    void relinkedPurchaseWithExtraDecimalsIsNotImportedAgain() {
+        cardOnlySync(List.of(Map.of("id", "new", "amount", "10.00", "amountInAccountCurrency", "55.123456",
+                "currencyCode", "USD", "date", "2026-08-12", "description", "LOJA EXEMPLO")));
+        storedWindow(existing("PLUGGY-old", "LOJA EXEMPLO", "-55.1235", LocalDate.of(2026, 8, 12)));
+
+        PluggySyncService.SyncResult sync = service.sync(EMAIL, 90);
+
+        assertThat(sync.result().reconciled()).isEqualTo(1);
+        assertThat(savedRows()).isEmpty();
+    }
+
+    /** Outra conta do usuário, vinculada ou não a uma conexão. */
+    private UUID otherAccount(boolean linked) {
+        ConnectorAccount conta = ConnectorAccount.builder().id(UUID.randomUUID()).user(user)
+                .name("Outra conta").type(ConnectorAccount.AccountType.CREDIT_CARD)
+                .pluggyItemId(linked ? UUID.randomUUID() : null).build();
+        lenient().when(accountService.list(EMAIL)).thenReturn(List.of(AccountResponse.from(conta)));
+        return conta.getId();
     }
 
     private static Map<String, Object> foreignPurchase(String id) {

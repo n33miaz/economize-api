@@ -1394,4 +1394,54 @@ class PluggySyncServiceTest {
         assertThat(compra.getType()).isEqualTo("DEBIT");
         assertThat(output.getAll()).doesNotContain("sem valor convertido");
     }
+
+    @Test
+    @DisplayName("o valor e a moeda originais seguem com o lançamento convertido, com o sinal da carteira")
+    void convertedEntryCarriesItsOriginalAmount() {
+        stubCardAndBank(List.of(foreign("c1", "10.00", "55.00", "LOJA EXEMPLO"),
+                foreign("c2", "-10.00", "55.40", "Estorno de LOJA EXEMPLO")), List.of());
+
+        List<ParsedTransaction> parsed = syncAndCapture();
+
+        assertThat(byId(parsed, "PLUGGY-c1").getOriginalAmount()).isEqualByComparingTo("-10.00");
+        assertThat(byId(parsed, "PLUGGY-c1").getOriginalCurrency()).isEqualTo("USD");
+        assertThat(byId(parsed, "PLUGGY-c2").getOriginalAmount()).isEqualByComparingTo("10.00");
+        assertThat(byId(parsed, "PLUGGY-c2").getOriginalCurrency()).isEqualTo("USD");
+    }
+
+    @Test
+    @DisplayName("sem conversão não há valor original a guardar")
+    void entryWithoutConversionHasNoOriginalAmount() {
+        Map<String, Object> nacional = foreign("c1", "12.34", "12.34", "LOJA EXEMPLO");
+        nacional.put("currencyCode", "BRL");
+        stubCardAndBank(List.of(nacional, foreign("c2", "10.00", null, "LOJA EXEMPLO")), List.of());
+        stubAccountsInReais();
+
+        assertThat(syncAndCapture()).hasSize(2).allSatisfy(tx -> {
+            assertThat(tx.getOriginalAmount()).isNull();
+            assertThat(tx.getOriginalCurrency()).isNull();
+        });
+    }
+
+    @Test
+    @DisplayName("moeda ilegível não vai para a coluna: sem ela o par não é guardado e a compra entra")
+    void unreadableCurrencyIsNotKept() {
+        Map<String, Object> estranha = foreign("c1", "10.00", "55.00", "LOJA EXEMPLO");
+        estranha.put("currencyCode", "US DOLLAR");
+        stubCardAndBank(List.of(estranha), List.of());
+
+        ParsedTransaction compra = byId(syncAndCapture(), "PLUGGY-c1");
+
+        assertThat(compra.getAmount()).isEqualByComparingTo("-55.00");
+        assertThat(compra.getOriginalAmount()).isNull();
+        assertThat(compra.getOriginalCurrency()).isNull();
+    }
+
+    @Test
+    @DisplayName("o valor convertido é arredondado na leitura para as casas da coluna")
+    void convertedValueIsRoundedToTheScaleOfTheColumn() {
+        stubCardAndBank(List.of(foreign("c1", "10.00", "55.123456", "LOJA EXEMPLO")), List.of());
+
+        assertThat(byId(syncAndCapture(), "PLUGGY-c1").getAmount()).isEqualByComparingTo("-55.1235");
+    }
 }
