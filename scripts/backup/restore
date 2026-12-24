@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Restaura uma cópia cifrada num banco VAZIO. Ver docs/backup.md.
+#
+#   restore <arquivo.dump.age>
+#
+#   PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE   banco de destino, só pelo ambiente
+#   BACKUP_IDENTITY_FILE                         arquivo com a chave PRIVADA do age
+#
+# Tudo ou nada: uma transação só, e o arquivo é conferido inteiro antes dela.
+set -euo pipefail
+
+raiz=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+# shellcheck source-path=SCRIPTDIR source=lib.sh
+. "$raiz/lib.sh"
+
+[ $# -eq 1 ] || uso_errado "uso: restore <arquivo.dump.age>"
+arquivo=$1
+[ -f "$arquivo" ] || uso_errado "o arquivo não existe: $arquivo"
+[ -f "${BACKUP_IDENTITY_FILE:-}" ] ||
+  uso_errado "BACKUP_IDENTITY_FILE tem de apontar para o arquivo da chave privada"
+exigir_programas age pg_restore psql
+exigir_conexao
+exigir_mesma_versao pg_restore
+
+# Num projeto novo do Supabase estes esquemas já vêm com tabelas da plataforma.
+# Qualquer outro esquema com tabela recusa, inclusive um que não se conheça.
+ocupadas=$(consultar "
+  select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
+   where c.relkind in ('r', 'p', 'v', 'm', 'f', 'S')
+     and n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
+     and n.nspname not in ('auth', 'storage', 'realtime', 'vault')
+     and not exists (select 1 from pg_depend d
+                      where d.classid = 'pg_class'::regclass
+                        and d.objid = c.oid and d.deptype = 'e')") ||
+  morrer "não foi possível conferir se o banco de destino está vazio"
+[ "$ocupadas" = 0 ] ||
+  morrer "o banco de destino não está vazio ($ocupadas tabelas, visões ou sequências); nada foi feito"
+
+decifrar() { age --decrypt --identity "$BACKUP_IDENTITY_FILE" "$arquivo"; }
+
+# O age autentica por blocos, enquanto lê. O cat leva a leitura até o fim, e só
+# assim um dano na última parte aparece antes de tocar no banco.
+indice=$(decifrar | { pg_restore --list && cat > /dev/null; }) ||
+  morrer "o arquivo não abriu: está danificado ou a chave não é a dele; nada foi feito"
+
+# O esquema public já existe no destino, e o comentário da extensão exige ser
+# dono dela, o que não acontece no Supabase
+indice=$(grep -vE ' SCHEMA - public | COMMENT - (SCHEMA public|EXTENSION) ' <<< "$indice")
+
+# No Supabase a extensão mora em "extensions", que um Postgres comum não tem
+esquemas=$(decifrar | { pg_restore --section=pre-data --file=- && cat > /dev/null; } |
+  sed -nE 's/^CREATE EXTENSION .* WITH SCHEMA (.+);$/CREATE SCHEMA IF NOT EXISTS \1;/p')
+
+# O COMMIT só é escrito se tudo antes dele deu certo. Sem ele o psql chega ao
+# fim da entrada com a transação aberta, e o servidor desfaz tudo.
+{
+  printf 'BEGIN;\nSET client_min_messages = warning;\n%s\n' "$esquemas"
+  decifrar | pg_restore --no-owner --no-acl --use-list=<(printf '%s\n' "$indice") --file=- &&
+    printf 'COMMIT;\n'
+} | psql -Xqw -v ON_ERROR_STOP=1 2> >(esconder_conexao) > /dev/null ||
+  morrer "a restauração falhou e foi desfeita; o destino continua vazio"
+
+printf 'restauração pronta: %s tabelas em public\n' \
+  "$(consultar "select count(*) from pg_tables where schemaname = 'public'")"

@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Testes da rotação. Só arquivos vazios numa pasta temporária: sem banco, sem chave.
+set -euo pipefail
+
+aqui=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+rotate="$aqui/../rotate"
+tmp=$(mktemp -d)
+# Não apaga a pasta: nenhum teste daqui remove pasta inteira
+echo "arquivos vazios do teste: $tmp"
+falhas=0
+
+conferir() { # nome esperado obtido
+  if [ "$2" = "$3" ]; then
+    echo "ok    $1"
+  else
+    echo "FALHA $1: esperado '$2', veio '$3'"
+    falhas=$((falhas + 1))
+  fi
+}
+nova_pasta() { BACKUP_DIR=$(mktemp -d -p "$tmp"); export BACKUP_DIR; }
+quantos() { find "$BACKUP_DIR" -maxdepth 1 -name 'economize-db-*.dump.age' -type f | wc -l; }
+quarenta_dias() {
+  local i
+  for i in $(seq 0 39); do
+    touch "$BACKUP_DIR/economize-db-$(date -u -d "2026-01-01 +$i days" +%Y%m%d)T030000Z.dump.age"
+  done
+}
+
+nova_pasta; quarenta_dias
+saida=$("$rotate" 2>&1) || true
+conferir "sem --apply lista 31 e não apaga" "31 40" "$(grep -c '^removeria ' <<<"$saida" || true) $(quantos)"
+
+"$rotate" --apply > /dev/null 2>&1 || true
+ficaram=$(find "$BACKUP_DIR" -type f -printf '%f\n' | sed -E 's/.*db-([0-9]{8})T.*/\1/' | sort | xargs)
+conferir "padrão guarda 7 dias e 4 semanas" \
+  "20260125 20260201 20260203 20260204 20260205 20260206 20260207 20260208 20260209" "$ficaram"
+
+"$rotate" --daily 2 --weekly 0 --apply > /dev/null 2>&1 || true
+conferir "os parâmetros mudam a retenção" 2 "$(quantos)"
+
+nova_pasta
+touch "$BACKUP_DIR"/economize-db-20260301T{010000,020000,030000}Z.dump.age
+"$rotate" --apply > /dev/null 2>&1 || true
+conferir "do mesmo dia fica o mais novo" "economize-db-20260301T030000Z.dump.age" "$(ls "$BACKUP_DIR")"
+
+nova_pasta; quarenta_dias
+mkdir "$BACKUP_DIR/sub" "$BACKUP_DIR/economize-db-20200101T000000Z.dump.age"
+touch "$BACKUP_DIR/sub/economize-db-20200102T000000Z.dump.age" \
+  "$BACKUP_DIR/economize-db-20200103T000000Z.dump.age.txt" \
+  "$BACKUP_DIR/economize-db-20209999T000000Z.dump.age" \
+  "$BACKUP_DIR/outro-20200104T000000Z.dump.age" "$tmp/alvo"
+ln -s "$tmp/alvo" "$BACKUP_DIR/economize-db-20200105T000000Z.dump.age"
+"$rotate" --daily 1 --weekly 0 --apply > /dev/null 2>&1 || true
+# 1 cópia + 2 pastas + 1 na subpasta + 3 nomes alheios + 1 link
+conferir "o que não é cópia sua não é tocado" 8 "$(find "$BACKUP_DIR" -mindepth 1 | wc -l)"
+
+for ruim in "--daily 0" "--daily x" "--weekly -1" "--daily" "--tudo"; do
+  # shellcheck disable=SC2086
+  if saida=$("$rotate" $ruim --apply 2>&1); then rc=0; else rc=$?; fi
+  conferir "recusa '$ruim'" 2 "$rc"
+done
+
+if saida=$(env -u BACKUP_DIR "$rotate" --apply 2>&1); then rc=0; else rc=$?; fi
+conferir "recusa sem BACKUP_DIR" 2 "$rc"
+
+[ "$falhas" -eq 0 ] || { echo "$falhas teste(s) falharam"; exit 1; }

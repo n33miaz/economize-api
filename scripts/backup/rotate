@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Aplica a retenção às cópias de BACKUP_DIR. Ver docs/backup.md.
+#
+#   rotate [--daily 7] [--weekly 4]            só lista o que removeria
+#   rotate [--daily 7] [--weekly 4] --apply    remove
+#
+# Fica a cópia mais nova de cada um dos últimos N dias COM cópia e de cada uma
+# das últimas M semanas COM cópia. Contar por cópia, e não pelo calendário, faz
+# com que um mês sem rodar o backup não apague as que restam.
+set -euo pipefail
+
+raiz=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+# shellcheck source-path=SCRIPTDIR source=lib.sh
+. "$raiz/lib.sh"
+
+diarias=7
+semanais=4
+aplicar=nao
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --daily) diarias=${2:-}; shift ;;
+    --weekly) semanais=${2:-}; shift ;;
+    --apply) aplicar=sim ;;
+    *) uso_errado "opção desconhecida: $1" ;;
+  esac
+  [ $# -eq 0 ] || shift
+done
+# Ao menos uma diária: zero apagaria todas as cópias
+[[ $diarias =~ ^[1-9][0-9]{0,3}$ ]] || uso_errado "--daily tem de ser um número a partir de 1"
+[[ $semanais =~ ^(0|[1-9][0-9]{0,3})$ ]] || uso_errado "--weekly tem de ser um número a partir de 0"
+exigir_pasta
+
+# O nome traz a data em UTC, então a ordem do nome invertido é da mais nova
+# para a mais velha. Só arquivo comum, desta pasta: nem link, nem subpasta.
+mapfile -t copias < <(find "$BACKUP_DIR" -maxdepth 1 -type f -printf '%f\n' |
+  { grep -E '^economize-db-[0-9]{8}T[0-9]{6}Z\.dump\.age$' || true; } | LC_ALL=C sort -r)
+
+declare -A dias=() semanas=()
+removidas=0
+for nome in "${copias[@]}"; do
+  dia=${nome:13:8}
+  # Data impossível no nome não veio do backup: não é nossa para apagar
+  semana=$(date -u -d "$dia" +%G-%V 2> /dev/null) || continue
+  fica=nao
+  if [ -z "${dias[$dia]:-}" ] && [ "${#dias[@]}" -lt "$diarias" ]; then
+    dias[$dia]=1
+    fica=sim
+  fi
+  if [ -z "${semanas[$semana]:-}" ] && [ "${#semanas[@]}" -lt "$semanais" ]; then
+    semanas[$semana]=1
+    fica=sim
+  fi
+  [ "$fica" = nao ] || continue
+  if [ "$aplicar" = sim ]; then
+    rm -- "${BACKUP_DIR:?}/${nome:?}"
+    echo "removida $nome"
+  else
+    echo "removeria $nome"
+  fi
+  removidas=$((removidas + 1))
+done
+
+if [ "$aplicar" = sim ]; then
+  echo "$removidas removidas"
+else
+  echo "$removidas a remover; nada foi apagado (use --apply)"
+fi
