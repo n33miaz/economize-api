@@ -16,6 +16,11 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.reactive.server.WebTestClient;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionSystemException;
+import org.springframework.transaction.support.AbstractPlatformTransactionManager;
+import org.springframework.transaction.support.DefaultTransactionStatus;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.time.OffsetDateTime;
@@ -186,6 +191,77 @@ class PasswordServiceTest {
         service.forgotPassword(EMAIL);
 
         verify(emailSender, times(2)).sendPasswordResetEmail(eq(EMAIL), anyString());
+    }
+
+    @Test
+    @DisplayName("forgot-password: transação desfeita devolve o intervalo")
+    void forgotPasswordGivesTheIntervalBackOnRollback() {
+        when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.of(user));
+        TransactionTemplate tx = new TransactionTemplate(new FakeTransactions(false));
+
+        tx.executeWithoutResult(status -> {
+            service.forgotPassword(EMAIL);
+            status.setRollbackOnly();
+        });
+        // o link da primeira mensagem não foi gravado: a pessoa pode pedir outro
+        tx.executeWithoutResult(status -> service.forgotPassword(EMAIL));
+
+        verify(emailSender, times(2)).sendPasswordResetEmail(eq(EMAIL), anyString());
+    }
+
+    @Test
+    @DisplayName("forgot-password: commit que falhou devolve o intervalo")
+    void forgotPasswordGivesTheIntervalBackWhenTheCommitFails() {
+        when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.of(user));
+
+        assertThatThrownBy(() -> new TransactionTemplate(new FakeTransactions(true))
+                .executeWithoutResult(status -> service.forgotPassword(EMAIL)))
+                .isInstanceOf(TransactionSystemException.class);
+        service.forgotPassword(EMAIL);
+
+        verify(emailSender, times(2)).sendPasswordResetEmail(eq(EMAIL), anyString());
+    }
+
+    @Test
+    @DisplayName("forgot-password: transação confirmada mantém o intervalo")
+    void forgotPasswordKeepsTheIntervalAfterCommit() {
+        when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.of(user));
+        TransactionTemplate tx = new TransactionTemplate(new FakeTransactions(false));
+
+        tx.executeWithoutResult(status -> service.forgotPassword(EMAIL));
+        tx.executeWithoutResult(status -> service.forgotPassword(EMAIL));
+
+        verify(emailSender, times(1)).sendPasswordResetEmail(eq(EMAIL), anyString());
+    }
+
+    /** O ciclo de transação do Spring de verdade, sem banco; o commit pode falhar. */
+    private static class FakeTransactions extends AbstractPlatformTransactionManager {
+
+        private final boolean failOnCommit;
+
+        FakeTransactions(boolean failOnCommit) {
+            this.failOnCommit = failOnCommit;
+        }
+
+        @Override
+        protected Object doGetTransaction() {
+            return new Object();
+        }
+
+        @Override
+        protected void doBegin(Object transaction, TransactionDefinition definition) {
+            // nada a abrir: só o ciclo interessa
+        }
+
+        @Override
+        protected void doCommit(DefaultTransactionStatus status) {
+            if (failOnCommit) throw new TransactionSystemException("commit falhou");
+        }
+
+        @Override
+        protected void doRollback(DefaultTransactionStatus status) {
+            // nada a desfazer
+        }
     }
 
     @Test

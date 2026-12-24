@@ -16,24 +16,28 @@ import java.util.UUID;
 public interface UserRepository extends JpaRepository<User, UUID> {
     Optional<User> findByEmail(String email);
 
-    /** Todas as contas com este e-mail, sem distinguir maiúsculas. */
-    List<User> findAllByEmailIgnoreCase(String email);
+    /**
+     * Todas as contas com este e-mail, sem distinguir maiúsculas nem os espaços
+     * em volta, dos dois lados: conta antiga pode ter sido gravada com eles.
+     */
+    @Query("select u from User u where upper(trim(u.email)) = upper(trim(:email))")
+    List<User> findAllBySimilarEmail(@Param("email") String email);
 
     /**
      * A conta de quem DIGITOU o e-mail (login e recuperação de senha): vale a
-     * correspondência exata; sem ela, a que ignora maiúsculas, desde que seja
-     * uma só. Contas antigas que diferem apenas nas maiúsculas continuam
-     * separadas, e entre duas candidatas não se escolhe por ninguém.
+     * correspondência exata com o e-mail gravado (como foi digitado e, depois,
+     * sem os espaços em volta); sem ela, a que ignora maiúsculas e espaços em
+     * volta, desde que seja uma só. Contas antigas que diferem apenas nisso
+     * continuam separadas, e entre duas candidatas não se escolhe por ninguém.
      *
      * <p>Uma consulta só, haja conta ou não. Quem já tem o e-mail gravado (o do
      * token) continua em {@link #findByEmail(String)}.
      */
     default Optional<User> findForSignIn(String typedEmail) {
         String email = typedEmail.strip();
-        List<User> matches = findAllByEmailIgnoreCase(email);
-        return matches.stream()
-                .filter(user -> email.equals(user.getEmail()))
-                .findFirst()
+        List<User> matches = findAllBySimilarEmail(email);
+        return matches.stream().filter(user -> typedEmail.equals(user.getEmail())).findFirst()
+                .or(() -> matches.stream().filter(user -> email.equals(user.getEmail())).findFirst())
                 .or(() -> matches.size() == 1 ? Optional.of(matches.get(0)) : Optional.empty());
     }
 

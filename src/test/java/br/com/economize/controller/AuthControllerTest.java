@@ -271,8 +271,8 @@ class AuthControllerTest {
     private void accounts(User... stored) {
         when(userRepository.findByEmail(anyString())).thenAnswer(call -> Arrays.stream(stored)
                 .filter(u -> u.getEmail().equals(call.getArgument(0))).findFirst());
-        when(userRepository.findAllByEmailIgnoreCase(anyString())).thenAnswer(call -> Arrays.stream(stored)
-                .filter(u -> u.getEmail().equalsIgnoreCase(call.getArgument(0))).toList());
+        when(userRepository.findAllBySimilarEmail(anyString())).thenAnswer(call -> Arrays.stream(stored)
+                .filter(u -> u.getEmail().strip().equalsIgnoreCase(call.getArgument(0))).toList());
         when(userRepository.findForSignIn(any())).thenCallRealMethod();
     }
 

@@ -15,6 +15,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -44,8 +46,9 @@ public class PasswordService {
     private final SecureRandom secureRandom = new SecureRandom();
     private final String resetUrlBase;
     // Contas que receberam a mensagem de recuperação há menos de um intervalo.
-    // Em memória, por instância: reiniciar a API só libera um envio a mais
-    private final Cache<UUID, Boolean> recentResets;
+    // Em memória, por instância: reiniciar a API só libera um envio a mais.
+    // O valor identifica o pedido, para cada um só devolver o próprio intervalo
+    private final Cache<UUID, Object> recentResets;
 
     @Autowired
     public PasswordService(UserRepository userRepository,
@@ -155,18 +158,35 @@ public class PasswordService {
 
     private void issueResetTokenOncePerInterval(User user) {
         // putIfAbsent é atômico: de dois pedidos simultâneos, só um envia
-        if (recentResets.asMap().putIfAbsent(user.getId(), Boolean.TRUE) != null) {
+        Object request = new Object();
+        if (recentResets.asMap().putIfAbsent(user.getId(), request) != null) {
             log.info("Recuperação de senha repetida dentro do intervalo para o usuário {}; nada enviado",
                     user.getId());
             return;
         }
+        releaseIntervalUnlessCommitted(user.getId(), request);
         boolean sent = false;
         try {
             sent = issueResetToken(user);
         } finally {
             // Mensagem que não saiu não gasta o intervalo de quem a pediu
-            if (!sent) recentResets.invalidate(user.getId());
+            if (!sent) recentResets.asMap().remove(user.getId(), request);
         }
+    }
+
+    /**
+     * Sem commit, o token do link enviado não existe no banco: o intervalo volta
+     * para a pessoa poder pedir outro. Vale para o rollback e para o commit que
+     * falhou sem o Spring saber o desfecho.
+     */
+    private void releaseIntervalUnlessCommitted(UUID userId, Object request) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) return;
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status != STATUS_COMMITTED) recentResets.asMap().remove(userId, request);
+            }
+        });
     }
 
     /** @return se a mensagem saiu */

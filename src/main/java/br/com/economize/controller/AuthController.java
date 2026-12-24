@@ -69,10 +69,11 @@ public class AuthController {
     @PostMapping("/register")
     public Mono<ResponseEntity<AuthResponse>> register(@Valid @RequestBody RegisterRequest request) {
         return Mono.fromCallable(() -> {
-            // Conta nova nasce em minúsculas; a conferência ignora a caixa por
-            // causa das contas antigas, gravadas como foram digitadas
+            // Conta nova nasce em minúsculas; a conferência ignora a caixa e
+            // os espaços em volta por causa das contas antigas, gravadas como
+            // foram digitadas
             String email = request.getEmail().strip().toLowerCase(Locale.ROOT);
-            if (!userRepository.findAllByEmailIgnoreCase(email).isEmpty()) {
+            if (!userRepository.findAllBySimilarEmail(email).isEmpty()) {
                 throw new ResourceConflictException("Email já cadastrado");
             }
 
