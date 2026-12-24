@@ -20,6 +20,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -29,6 +30,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -366,7 +368,18 @@ class PluggyItemServiceTest {
         ReflectionTestUtils.setField(service, "ownerEmail", " " + EMAIL + " ");
         when(pluggyItemRepository.existsByItemId("env-1")).thenReturn(true);
         when(pluggyItemRepository.existsByItemId("env-2")).thenReturn(false);
-        when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user));
+        when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.of(user));
+
+        assertThat(service.envOwnerWithPendingItems()).contains(user);
+    }
+
+    @Test
+    @DisplayName("dono declarado com maiúsculas é a conta gravada em minúsculas")
+    void envOwnerIsFoundWhateverTheCapitals() {
+        ReflectionTestUtils.setField(service, "itemIdsRaw", "env-1");
+        ReflectionTestUtils.setField(service, "ownerEmail", EMAIL.toUpperCase(Locale.ROOT));
+        when(userRepository.findForSignIn(any())).thenCallRealMethod();
+        when(userRepository.findAllBySimilarEmail(EMAIL.toUpperCase(Locale.ROOT))).thenReturn(List.of(user));
 
         assertThat(service.envOwnerWithPendingItems()).contains(user);
     }
@@ -381,7 +394,7 @@ class PluggyItemServiceTest {
         when(pluggyItemRepository.existsByItemId("env-1")).thenReturn(true);
 
         assertThat(service.envOwnerWithPendingItems()).isEmpty();
-        verify(userRepository, never()).findByEmail(any());
+        verifyNoInteractions(userRepository);
     }
 
     @Test

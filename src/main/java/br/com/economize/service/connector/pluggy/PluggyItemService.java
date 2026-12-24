@@ -226,7 +226,7 @@ public class PluggyItemService {
     public Optional<User> envOwnerWithPendingItems() {
         if (ownerEmail == null || ownerEmail.isBlank()) return Optional.empty();
         String email = ownerEmail.trim();
-        return pendingEnvItems(email) > 0 ? userRepository.findByEmail(email) : Optional.empty();
+        return pendingEnvItems(email) > 0 ? userRepository.findForSignIn(email) : Optional.empty();
     }
 
     public boolean hasEnvSeed(String email) {
