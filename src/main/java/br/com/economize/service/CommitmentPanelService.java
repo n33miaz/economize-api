@@ -9,7 +9,6 @@ import br.com.economize.repository.IncomeSourceRepository;
 import br.com.economize.repository.UserRepository;
 import br.com.economize.service.recurrence.MerchantKeyExtractor;
 import br.com.economize.service.recurrence.RecurringDebtResolver;
-import br.com.economize.service.recurrence.RecurringSeriesService;
 import br.com.economize.service.wish.IncomePatternService;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -41,10 +40,10 @@ import java.util.UUID;
  * {@link InstallmentProjectionService} (que já respeita {@code countsInTotals}
  * e estornos de linha inteira).</li>
  * <li><b>Dívidas recorrentes</b> (financiamento, empréstimo, consórcio,
- * rotativo, parcelamento de fatura e prestação) vêm dos vencimentos do
- * {@link RecurringSeriesService}. Quem diz se a recorrência é dívida e quando
- * ela acaba é o {@link RecurringDebtResolver}. A que a projeção já contou fica
- * de fora — contá-la nas duas cobraria duas vezes.</li>
+ * rotativo, parcelamento de fatura e prestação) vêm do
+ * {@link RecurringDebtResolver}, que diz quanto cada uma cobra e quando vence. A
+ * que a projeção já contou fica de fora — contá-la nas duas cobraria duas
+ * vezes.</li>
  * </ul>
  *
  * <p><b>A fatura cheia não entra.</b> Ela já contém as parcelas, e o resto dela
@@ -68,6 +67,9 @@ public class CommitmentPanelService {
 
     private static final BigDecimal CEM = BigDecimal.valueOf(100);
 
+    /** Abaixo disto o limite é zero na prática, e o expoente estoura a conta. */
+    private static final BigDecimal MIN_THRESHOLD = new BigDecimal("0.000001");
+
     /**
      * Folga de valor do agendamento à mão ainda sem lançamento, a mesma com que a
      * varredura concilia série de valor fixo.
@@ -75,7 +77,6 @@ public class CommitmentPanelService {
     private static final BigDecimal SCHEDULED_BAND = new BigDecimal("0.15");
 
     private final InstallmentProjectionService installmentProjectionService;
-    private final RecurringSeriesService recurringSeriesService;
     private final RecurringDebtResolver recurringDebtResolver;
     private final IncomeSourceRepository incomeSourceRepository;
     private final IncomePatternService incomePatternService;
@@ -86,7 +87,6 @@ public class CommitmentPanelService {
     private final BigDecimal defaultThresholdPct;
 
     public CommitmentPanelService(InstallmentProjectionService installmentProjectionService,
-                                  RecurringSeriesService recurringSeriesService,
                                   RecurringDebtResolver recurringDebtResolver,
                                   IncomeSourceRepository incomeSourceRepository,
                                   IncomePatternService incomePatternService,
@@ -94,7 +94,6 @@ public class CommitmentPanelService {
                                   Clock clock,
                                   @Value("${economize.commitments.threshold-pct:40}") BigDecimal defaultThresholdPct) {
         this.installmentProjectionService = installmentProjectionService;
-        this.recurringSeriesService = recurringSeriesService;
         this.recurringDebtResolver = recurringDebtResolver;
         this.incomeSourceRepository = incomeSourceRepository;
         this.incomePatternService = incomePatternService;
@@ -119,7 +118,7 @@ public class CommitmentPanelService {
                     MAX_MONTHS, horizonte));
         }
         BigDecimal limite = thresholdPct != null ? thresholdPct : defaultThresholdPct;
-        if (limite.signum() <= 0 || limite.compareTo(CEM) > 0) {
+        if (limite.compareTo(MIN_THRESHOLD) < 0 || limite.compareTo(CEM) > 0) {
             throw new IllegalArgumentException(
                     "Limite inválido: thresholdPct deve ser maior que 0 e no máximo 100");
         }
@@ -154,14 +153,12 @@ public class CommitmentPanelService {
         }
 
         Map<YearMonth, BigDecimal> dividas = new HashMap<>();
-        Map<UUID, RecurringDebtResolver.RecurringDebt> recorrentes =
-                recurringDebtResolver.debtsOf(user.getId());
-        for (RecurringSeriesService.UpcomingDue due : recurringSeriesService
-                .upcomingExpenses(user.getId(), today, ultimo.atEndOfMonth())) {
-            RecurringDebtResolver.RecurringDebt divida = recorrentes.get(due.seriesId());
-            if (divida == null || !divida.owes(due.dueDate())) continue;
-            if (jaProjetada(divida, due.amount(), projetadas)) continue;
-            dividas.merge(YearMonth.from(due.dueDate()), due.amount(), BigDecimal::add);
+        for (RecurringDebtResolver.RecurringDebt divida :
+                recurringDebtResolver.debtsOf(user.getId(), today, ultimo.atEndOfMonth())) {
+            if (jaProjetada(divida, projetadas)) continue;
+            for (LocalDate vencimento : divida.dueDates()) {
+                dividas.merge(YearMonth.from(vencimento), divida.amount(), BigDecimal::add);
+            }
         }
 
         CommitmentsResponse.CommitmentIncome renda = income(user);
@@ -253,14 +250,14 @@ public class CommitmentPanelService {
      * Para ele valem a chave da cobrança e o valor declarado, os dois sinais que
      * a varredura usará para conciliá-lo.
      */
-    private static boolean jaProjetada(RecurringDebtResolver.RecurringDebt divida, BigDecimal valor,
+    private static boolean jaProjetada(RecurringDebtResolver.RecurringDebt divida,
                                        List<InstallmentProjectionService.Series> projetadas) {
         return projetadas.stream().anyMatch(p -> divida.linked()
                 ? divida.installmentKeys().contains(
                         RecurringDebtResolver.installmentKey(p.description(), p.total()))
                 : divida.merchantKey().equals(MerchantKeyExtractor.deriveKey(p.description()))
-                        && p.installmentAmount().subtract(valor).abs()
-                        .compareTo(valor.multiply(SCHEDULED_BAND)) <= 0);
+                        && p.installmentAmount().subtract(divida.amount()).abs()
+                        .compareTo(divida.amount().multiply(SCHEDULED_BAND)) <= 0);
     }
 
     private static BigDecimal scale2(BigDecimal value) {

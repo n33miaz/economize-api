@@ -340,6 +340,190 @@ class CommitmentPanelServiceTest {
     }
 
     // ------------------------------------------------------------------
+    // série que mistura linhas de dívida com outras
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("Compra à vista na loja do parcelamento não soma a parcela de novo")
+    void compraAVistaNaoDuplicaParcela() {
+        mensalNumerada("Loja Xpto - Parcela %d/10", 5, "2026-11-10", "300.00", "300.00", "300.00", "300.00");
+        gasto("Loja Xpto", "2026-11-11", "290.00");
+        detection.detectByUserId(user.getId());
+        salario("1000.00");
+
+        CommitmentsResponse r = painel(3);
+
+        assertThat(totais(r)).containsExactly("0.00", "300.00", "300.00");
+        assertThat(r.months().get(1).shareOfIncome()).isEqualByComparingTo("30.0");
+        assertThat(r.aboveThreshold()).isFalse();
+    }
+
+    @Test
+    @DisplayName("Cobrança do empréstimo que veio sem número continua sendo a mesma dívida")
+    void emprestimoComLinhaSemNumero() {
+        mensalNumerada("Emprestimo pessoal parcela %d/12", 6, "2026-10-10", "500.00", "500.00", "500.00");
+        gasto("Emprestimo pessoal", "2026-11-10", "500.00");
+        detection.detectByUserId(user.getId());
+
+        CommitmentsResponse r = painel(3);
+
+        // Novembro: a projeção só enxerga parcela numerada, e a 7/12 veio sem número
+        assertThat(parcelas(r)).containsExactly("500.00", "500.00", "500.00");
+        assertThat(dividas(r)).containsExactly("0.00", "0.00", "0.00");
+    }
+
+    @Test
+    @DisplayName("Parcelamento quitado não volta por causa de compras à vista na mesma loja")
+    void quitadoComComprasDepois() {
+        mensalNumerada("Loja Xpto - Parcela %d/4", 4, "2026-09-10", "300.00", "300.00", "300.00", "300.00");
+        gasto("Loja Xpto", "2026-10-10", "300.00");
+        gasto("Loja Xpto", "2026-11-10", "300.00");
+        detection.detectByUserId(user.getId());
+        salario("700.00");
+
+        CommitmentsResponse r = painel(6);
+
+        assertThat(r.months()).allSatisfy(m -> assertThat(m.total()).isZero());
+        assertThat(r.aboveThreshold()).isFalse();
+    }
+
+    @Test
+    @DisplayName("Nome da série que é só uma parcela antiga não prova dívida hoje")
+    void nomeDeParcelaAntiga() {
+        mensalNumerada("Loja Xpto - Parcela %d/4", 3, "2026-08-10", "300.00", "300.00", "300.00");
+        transactionRepository.findAllByUserIdOrderByDateDesc(user.getId())
+                .forEach(tx -> tx.setRefunded(true));
+        mensal("Loja Xpto", "2026-11-10", "300.00", "300.00", "300.00");
+
+        assertThat(dividas(painel(2))).containsExactly("0.00", "0.00");
+    }
+
+    @Test
+    @DisplayName("Um pagamento mínimo conta pelo valor dele, não pela fatura inteira")
+    void pagamentoMinimoNaoViraFatura() {
+        mensal("Pagamento Fatura cartao", "2026-10-10", "2200.00", "2200.00", "2200.00");
+        gasto("Pagamento minimo de fatura", "2026-11-10", "330.00");
+        detection.detectByUserId(user.getId());
+
+        assertThat(dividas(painel(3))).containsExactly("0.00", "330.00", "330.00");
+    }
+
+    @Test
+    @DisplayName("Pagamento mínimo seguido de faturas cheias ficou para trás")
+    void pagamentoMinimoAntigo() {
+        mensal("Pagamento Fatura cartao", "2026-08-10", "2200.00", "2200.00", "2200.00");
+        gasto("Pagamento minimo de fatura", "2026-09-10", "330.00");
+        gasto("Pagamento Fatura cartao", "2026-10-10", "2200.00");
+        gasto("Pagamento Fatura cartao", "2026-11-10", "2200.00");
+        detection.detectByUserId(user.getId());
+
+        assertThat(dividas(painel(3))).containsExactly("0.00", "0.00", "0.00");
+    }
+
+    @Test
+    @DisplayName("Última parcela paga adiantada não quita as do meio")
+    void adiantadaDoFim() {
+        mensalNumerada("Financiamento veiculo %d/48", 23, "2026-11-10", "500.00", "500.00", "500.00", "500.00");
+        gasto("Financiamento veiculo 48/48", "2026-11-11", "500.00");
+        detection.detectByUserId(user.getId());
+
+        assertThat(dividas(painel(4))).containsExactly("0.00", "500.00", "500.00", "500.00");
+    }
+
+    @Test
+    @DisplayName("O mesmo num parcelamento curto, que a projeção dá por encerrado")
+    void adiantadaDoFimParcelamentoCurto() {
+        mensalNumerada("Emprestimo pessoal parcela %d/12", 6, "2026-11-10", "500.00", "500.00", "500.00");
+        gasto("Emprestimo pessoal parcela 12/12", "2026-11-11", "500.00");
+        detection.detectByUserId(user.getId());
+
+        // Faltam 7 a 11: de dezembro a abril
+        assertThat(totais(painel(7)))
+                .containsExactly("0.00", "500.00", "500.00", "500.00", "500.00", "500.00", "0.00");
+    }
+
+    @Test
+    @DisplayName("Adiantar a última encurta a dívida em uma parcela")
+    void adiantadaEncurta() {
+        mensalNumerada("Financiamento veiculo %d/48", 45, "2026-11-10", "500.00", "500.00", "500.00");
+        gasto("Financiamento veiculo 48/48", "2026-11-11", "500.00");
+        detection.detectByUserId(user.getId());
+
+        assertThat(dividas(painel(5))).containsExactly("0.00", "500.00", "500.00", "0.00", "0.00");
+    }
+
+    @Test
+    @DisplayName("Duas parcelas no mesmo dia: a ordem de chegada não muda o que falta")
+    void mesmoDiaMaiorPrimeiro() {
+        mensalNumerada("Financiamento veiculo %d/48", 45, "2026-10-10", "500.00", "500.00", "500.00");
+        gasto("Financiamento veiculo 47/48", "2026-11-10", "500.00");
+        gasto("Financiamento veiculo 46/48", "2026-11-10", "500.00");
+        detection.detectByUserId(user.getId());
+
+        assertThat(dividas(painel(4))).containsExactly("0.00", "500.00", "0.00", "0.00");
+    }
+
+    @Test
+    @DisplayName("O mesmo, com a menor chegando primeiro")
+    void mesmoDiaMenorPrimeiro() {
+        mensalNumerada("Financiamento veiculo %d/48", 45, "2026-10-10", "500.00", "500.00", "500.00");
+        gasto("Financiamento veiculo 46/48", "2026-11-10", "500.00");
+        gasto("Financiamento veiculo 47/48", "2026-11-10", "500.00");
+        detection.detectByUserId(user.getId());
+
+        assertThat(dividas(painel(4))).containsExactly("0.00", "500.00", "0.00", "0.00");
+    }
+
+    @Test
+    @DisplayName("Parcela que faltou no extrato num mês passado não estica a dívida")
+    void buracoNoExtrato() {
+        gasto("Financiamento veiculo 43/48", "2026-07-10", "500.00");
+        gasto("Financiamento veiculo 44/48", "2026-08-10", "500.00");
+        gasto("Financiamento veiculo 45/48", "2026-09-10", "500.00");
+        gasto("Financiamento veiculo 47/48", "2026-11-10", "500.00");
+        detection.detectByUserId(user.getId());
+
+        assertThat(dividas(painel(4))).containsExactly("0.00", "500.00", "0.00", "0.00");
+    }
+
+    @Test
+    @DisplayName("Compra solta entre duas parcelas não empurra o vencimento da última")
+    void compraNaoEmpurraVencimento() {
+        mensalNumerada("Loja Xpto - Parcela %d/48", 47, "2026-10-20", "500.00", "500.00", "500.00", "500.00");
+        gasto("Loja Xpto", "2026-11-11", "90.00");
+        detection.detectByUserId(user.getId());
+
+        assertThat(dividas(painel(3))).containsExactly("500.00", "0.00", "0.00");
+    }
+
+    @Test
+    @DisplayName("Dívida renegociada: o contrato antigo, que parou, não soma com o novo")
+    void renegociada() {
+        mensalNumerada("Financiamento veiculo %d/48", 12, "2026-08-10", "500.00", "500.00", "500.00");
+        mensalNumerada("Financiamento veiculo %d/60", 3, "2026-11-10", "350.00", "350.00", "350.00");
+
+        assertThat(dividas(painel(3))).containsExactly("0.00", "350.00", "350.00");
+    }
+
+    @Test
+    @DisplayName("Empréstimo novo, sem número, depois de um quitado é outra dívida")
+    void emprestimoNovoDepoisDoQuitado() {
+        mensalNumerada("Emprestimo pessoal parcela %d/12", 12, "2026-08-10", "500.00", "500.00", "500.00");
+        mensal("Emprestimo pessoal", "2026-11-10", "200.00", "200.00", "200.00");
+
+        assertThat(dividas(painel(3))).containsExactly("0.00", "200.00", "200.00");
+    }
+
+    @Test
+    @DisplayName("Prestação de serviços não é dívida, nem lançada nem agendada")
+    void prestacaoDeServicos() {
+        mensal("Prestacao de servicos contabeis", "2026-11-10", "400.00", "400.00", "400.00");
+        agendar("Prestacao de servicos", "150.00");
+
+        assertThat(dividas(painel(2))).containsExactly("0.00", "0.00");
+    }
+
+    // ------------------------------------------------------------------
     // renda
     // ------------------------------------------------------------------
 
@@ -425,6 +609,16 @@ class CommitmentPanelServiceTest {
     }
 
     @Test
+    @DisplayName("Limite absurdamente pequeno responde o mesmo erro de validação")
+    void limiteAbsurdo() {
+        salario("1000.00");
+
+        assertThatThrownBy(() -> service.panel(EMAIL, 6, new BigDecimal("1E-2147483647")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Limite inválido");
+    }
+
+    @Test
     @DisplayName("Sem parâmetro: seis meses a partir do mês de hoje na zona financeira")
     void padrao() {
         CommitmentsResponse r = service.panel(EMAIL, null, null);
@@ -484,6 +678,15 @@ class CommitmentPanelServiceTest {
         }
         detection.detectByUserId(user.getId());
         assertThat(seriesRepository.findAllByUserId(user.getId())).isNotEmpty();
+    }
+
+    /** Parcelas mensais numeradas até {@code numero}, e a varredura. */
+    private void mensalNumerada(String modelo, int numero, String ultima, String... valores) {
+        for (int i = 0; i < valores.length; i++) {
+            int antes = valores.length - 1 - i;
+            gasto(String.format(modelo, numero - antes), mesesAntes(ultima, antes), valores[i]);
+        }
+        detection.detectByUserId(user.getId());
     }
 
     private static String mesesAntes(String dia, int meses) {
