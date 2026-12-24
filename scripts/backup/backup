@@ -4,6 +4,7 @@
 #   PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE   conexão, só pelo ambiente
 #   BACKUP_RECIPIENT                             chave PÚBLICA do age (age1...)
 #   BACKUP_DIR                                   pasta privada de destino
+#   BACKUP_LABEL                                 rótulo no nome do arquivo (padrão: o banco)
 #
 # O dump vai direto do pg_dump para o age: nada em claro toca o disco.
 set -euo pipefail
@@ -21,12 +22,20 @@ exigir_pasta
 [[ ${BACKUP_RECIPIENT:-} =~ ^age1[0-9a-z]+$ ]] ||
   uso_errado "BACKUP_RECIPIENT tem de ser a chave PÚBLICA do age (começa com age1)"
 # Este repositório é público: cópia do banco não pode estar a um commit dele
-if git -C "$BACKUP_DIR" rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+if resposta=$(LC_ALL=C git -C "$BACKUP_DIR" rev-parse --is-inside-work-tree 2>&1); then
   uso_errado "BACKUP_DIR está dentro de um repositório git; escolha uma pasta privada fora dele"
 fi
+# Só serve o git dizer que não há repositório; qualquer outro erro é dúvida
+[[ $resposta == *"fatal: not a git repository (or any"* ]] ||
+  uso_errado "o git não confirmou que BACKUP_DIR está fora de um repositório: $resposta"
+
+# O nome do banco pode ter letra maiúscula ou "_"; o rótulo, não
+rotulo=${BACKUP_LABEL:-$(printf %s "${PGDATABASE,,}" | LC_ALL=C tr -c 'a-z0-9-' '-')}
+[[ ${#rotulo} -le 63 && $rotulo != *[!a-z0-9-]* ]] ||
+  uso_errado "BACKUP_LABEL só aceita a-z, 0-9 e hífen, até 63 caracteres"
 exigir_mesma_versao pg_dump
 
-nome="economize-db-$(date -u +%Y%m%dT%H%M%SZ).dump.age"
+nome="economize-db-$rotulo-$(date -u +%Y%m%dT%H%M%SZ).dump.age"
 [ ! -e "$BACKUP_DIR/$nome" ] || morrer "já existe uma cópia com o nome $nome"
 
 # Só ganha o nome definitivo depois de completa: se o pg_dump morre no meio, o

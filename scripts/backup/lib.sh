@@ -26,11 +26,14 @@ exigir_conexao() {
   esac
 }
 
-# As mensagens do Postgres citam servidor, usuário e banco
+# As mensagens do Postgres citam servidor, usuário e banco. O valor mais longo
+# sai primeiro: um usuário que contém o nome do banco some inteiro.
 esconder_conexao() {
-  local linha v
+  local linha v valores
+  mapfile -t valores < <(printf '%s\n' "${PGPASSWORD:-}" "$PGHOST" "$PGDATABASE" "$PGUSER" |
+    awk '{ print length, $0 }' | sort -rn | cut -d' ' -f2-)
   while IFS= read -r linha || [ -n "$linha" ]; do
-    for v in "${PGPASSWORD:-}" "$PGHOST" "$PGDATABASE" "$PGUSER"; do
+    for v in "${valores[@]}"; do
       [ -z "$v" ] || linha=${linha//"$v"/***}
     done
     printf '%s\n' "$linha"

@@ -14,7 +14,8 @@ backup="$aqui/../backup"
 restore="$aqui/../restore"
 casos=(ida_e_volta extensao_no_public plataforma arquivo_danificado arquivo_cortado
   chave_errada destino_ocupado dump_interrompido restauracao_interrompida
-  versao_diferente conexao_nao_impressa sem_destino_publico)
+  versao_diferente conexao_nao_impressa sem_destino_publico
+  rotulo_no_nome)
 
 falhar() { echo "  $*" >&2; exit 1; }
 sql() { psql -XAtq -v ON_ERROR_STOP=1 -d "$1" -c "$2"; }
@@ -60,7 +61,7 @@ comparar() { # origem destino
 caso_ida_e_volta() {
   local arquivo cabecalho
   arquivo=$(copiar "$DRILL_SOURCE_DB")
-  [[ $(basename "$arquivo") =~ ^economize-db-[0-9]{8}T[0-9]{6}Z\.dump\.age$ ]] || falhar "nome ou sobra inesperada: $arquivo"
+  [[ $(basename "$arquivo") =~ ^economize-db-[a-z0-9-]+-[0-9]{8}T[0-9]{6}Z\.dump\.age$ ]] || falhar "nome ou sobra inesperada: $arquivo"
   cabecalho=$(head -c 21 "$arquivo")
   [ "$cabecalho" = "age-encryption.org/v1" ] || falhar "a cópia não está cifrada"
   if grep -qaE 'PGDMP|MARCADOR-DO-ENSAIO' "$arquivo"; then falhar "há conteúdo em claro"; fi
@@ -155,18 +156,46 @@ caso_conexao_nao_impressa() {
   BACKUP_DIR=$(mktemp -d -p "$DRILL_TMP"); export BACKUP_DIR
   saida=$(PGHOST=127.0.0.9 PGPORT=1 PGUSER=usuario-x PGPASSWORD=senha-x PGDATABASE=banco-x "$backup" 2>&1) && falhar "deveria ter falhado"
   grep -qF "não conectou" <<<"$saida" || falhar "motivo inesperado: $saida"
-  saida+=$(PGDATABASE=$DRILL_SOURCE_DB "$backup" 2>&1)
+  # O rótulo padrão é o nome do banco; com outro, nada na saída o repete
+  saida+=$(BACKUP_LABEL=ensaio PGDATABASE=$DRILL_SOURCE_DB "$backup" 2>&1)
   for segredo in 127.0.0.9 usuario-x senha-x banco-x "$DRILL_SOURCE_DB"; do
     if grep -qF -- "$segredo" <<<"$saida"; then falhar "a saída mostra a conexão"; fi
   done
+  # Um valor que contém outro sai inteiro
+  saida=$(
+    # shellcheck source-path=SCRIPTDIR source=../lib.sh
+    . "$aqui/../lib.sh"
+    export PGHOST=servidor-x PGDATABASE=banco PGUSER=banco-dono PGPASSWORD=banco-dono-senha
+    esconder_conexao <<<"banco-dono-senha banco-dono banco servidor-x" 2>&1
+  )
+  [ "$saida" = "*** *** *** ***" ] || falhar "sobrou parte de um valor: $saida"
 }
 # O repositório é público: nem a cópia nem a chave privada podem parar nele
 caso_sem_destino_publico() {
   local saida
   if saida=$(BACKUP_DIR=$aqui PGDATABASE=$DRILL_SOURCE_DB "$backup" 2>&1); then falhar "aceitou gravar no repositório"; fi
   grep -qF "repositório" <<<"$saida" || falhar "motivo inesperado: $saida"
+  # O git não diz que é repositório nem que não é: na dúvida, recusa
+  BACKUP_DIR="$(mktemp -d -p "$DRILL_TMP")/copias"; export BACKUP_DIR
+  mkdir "$BACKUP_DIR"
+  echo ilegivel > "$BACKUP_DIR/../.git"
+  PGDATABASE=$DRILL_SOURCE_DB backup_recusa "não confirmou"
   BACKUP_DIR=$(mktemp -d -p "$DRILL_TMP"); export BACKUP_DIR
   BACKUP_RECIPIENT=$(grep '^AGE-SECRET-KEY' "$DRILL_TMP/chave") PGDATABASE=$DRILL_SOURCE_DB backup_recusa "chave PÚBLICA"
+}
+caso_rotulo_no_nome() {
+  local arquivo antigo ruim
+  arquivo=$(BACKUP_LABEL=outro-banco copiar "$DRILL_SOURCE_DB")
+  [[ $(basename "$arquivo") =~ ^economize-db-outro-banco-[0-9]{8}T[0-9]{6}Z\.dump\.age$ ]] || falhar "nome inesperado: $arquivo"
+  BACKUP_DIR=$(mktemp -d -p "$DRILL_TMP"); export BACKUP_DIR
+  for ruim in Outro outro_banco ../outro "outro banco"; do
+    BACKUP_LABEL=$ruim PGDATABASE=$DRILL_SOURCE_DB backup_recusa "BACKUP_LABEL"
+  done
+  # Cópia com o nome de antes do rótulo continua restaurando
+  antigo="$DRILL_TMP/economize-db-20260101T030000Z.dump.age"
+  cp "$arquivo" "$antigo"
+  restaurar "$destino" "$antigo"
+  comparar "$DRILL_SOURCE_DB" "$destino"
 }
 
 if [ "${1:-}" = --um ]; then
