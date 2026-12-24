@@ -73,7 +73,7 @@ Você precisa do JDK 17 e do Docker. O Maven vem no repositório (`mvnw`).
 ```bash
 git clone https://github.com/n33miaz/economize-api.git
 cd economize-api
-cp .env.example .env
+cp .env.example .env    # edite DB_PASSWORD e JWT_SECRET no .env antes de seguir
 docker compose up -d postgres
 ./mvnw spring-boot:run
 ```
@@ -107,7 +107,7 @@ O [`.env.example`](.env.example) explica cada chave. As principais:
 | `SECRET_ENCRYPTION_KEY` | Não | Permite que cada usuário cadastre a própria chave de IA, guardada cifrada |
 | `PLUGGY_ENABLED` e `PLUGGY_*` | Não | Open Finance |
 | `RABBITMQ_*` | Não | Só com o profile `rabbit` |
-| `SPRINGDOC_ENABLED` | Não | Swagger e OpenAPI; ligado por padrão e desligado em produção |
+| `SPRINGDOC_ENABLED` | Não | Swagger e OpenAPI; opcional e fora do `.env.example`; ligado por padrão e desligado em produção |
 
 ## Testes
 
