@@ -499,6 +499,57 @@ class CommitmentPanelServiceTest {
     }
 
     @Test
+    @DisplayName("Parcela que faltou no extrato não prende o valor na cobrança antiga")
+    void buracoComParcelaDecrescente() {
+        gasto("Financiamento veiculo 10/48", "2026-06-10", "1000.00");
+        mensalNumerada("Financiamento veiculo %d/48", 15, "2026-11-10", "960.00", "940.00", "920.00", "900.00");
+
+        assertThat(dividas(painel(4))).containsExactly("0.00", "900.00", "900.00", "900.00");
+    }
+
+    @Test
+    @DisplayName("O mesmo quando a que faltou veio sem número")
+    void buracoComCobrancaSemNumero() {
+        gasto("Financiamento veiculo 10/48", "2026-06-10", "1000.00");
+        gasto("Financiamento veiculo", "2026-07-10", "980.00");
+        mensalNumerada("Financiamento veiculo %d/48", 15, "2026-11-10", "960.00", "940.00", "920.00", "900.00");
+
+        assertThat(dividas(painel(4))).containsExactly("0.00", "900.00", "900.00", "900.00");
+    }
+
+    @Test
+    @DisplayName("Plano que pulou um mês conta os meses pela última parcela paga")
+    void buracoComMesPulado() {
+        gasto("Financiamento veiculo 10/48", "2026-05-10", "500.00");
+        mensalNumerada("Financiamento veiculo %d/48", 15, "2026-11-10", "500.00", "500.00", "500.00", "500.00");
+
+        assertThat(dividas(painel(4))).containsExactly("0.00", "500.00", "500.00", "500.00");
+    }
+
+    @Test
+    @DisplayName("Depois do buraco, a que caiu dias antes da virada do mês não foi adiantada")
+    void buracoComParcelaDeslizada() {
+        gasto("Financiamento veiculo 43/48", "2026-08-02", "1000.00");
+        gasto("Financiamento veiculo 44/48", "2026-09-02", "980.00");
+        gasto("Financiamento veiculo 46/48", "2026-10-31", "900.00");
+        detection.detectByUserId(user.getId());
+
+        assertThat(dividas(painel(4))).containsExactly("0.00", "900.00", "900.00", "0.00");
+    }
+
+    @Test
+    @DisplayName("Buraco e parcelas adiantadas no mesmo plano: só as adiantadas ficam de fora")
+    void buracoComParcelasAdiantadas() {
+        gasto("Financiamento veiculo 10/48", "2026-06-10", "1000.00");
+        gasto("Financiamento veiculo 17/48", "2026-06-11", "700.00");
+        gasto("Financiamento veiculo 48/48", "2026-06-11", "600.00");
+        mensalNumerada("Financiamento veiculo %d/48", 15, "2026-11-10", "960.00", "940.00", "920.00", "900.00");
+
+        // A de janeiro é a 17, já paga
+        assertThat(dividas(painel(4))).containsExactly("0.00", "900.00", "0.00", "900.00");
+    }
+
+    @Test
     @DisplayName("Compra solta entre duas parcelas não empurra o vencimento da última")
     void compraNaoEmpurraVencimento() {
         mensalNumerada("Loja Xpto - Parcela %d/48", 47, "2026-10-20", "500.00", "500.00", "500.00", "500.00");
@@ -586,6 +637,19 @@ class CommitmentPanelServiceTest {
         mensalNumerada("Financiamento veiculo %d/60", 9, "2026-11-10", "350.00", "350.00", "350.00");
 
         assertThat(cadencia()).isEqualTo(RecurringSeries.Cadence.MONTHLY);
+        assertThat(dividas(painel(4))).containsExactly("0.00", "850.00", "850.00", "850.00");
+    }
+
+    @Test
+    @DisplayName("Contratos de mesmo prazo e textos diferentes na mesma série são duas dívidas")
+    void doisContratosDeMesmoPrazo() {
+        for (int antes = 0; antes < 3; antes++) {
+            gasto("Credito imobiliario Apartamento " + (12 - antes) + "/60", mesesAntes("2026-11-05", antes), "500.00");
+        }
+        // A varredura só roda com os dois no extrato, e a palavra em comum os junta
+        mensalNumerada("Credito imobiliario %d/60", 30, "2026-11-10", vezes(6, "350.00"));
+
+        assertThat(seriesRepository.findAllByUserId(user.getId())).hasSize(1);
         assertThat(dividas(painel(4))).containsExactly("0.00", "850.00", "850.00", "850.00");
     }
 

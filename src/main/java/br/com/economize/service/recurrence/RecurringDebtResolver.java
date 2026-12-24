@@ -15,7 +15,6 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -197,11 +196,13 @@ public class RecurringDebtResolver {
         int whole = mixed ? -1 : counted.size();
 
         List<Line> unnumbered = debtLines.stream().filter(l -> l.number() == null).toList();
-        Map<Integer, List<Line>> plans = debtLines.stream().filter(l -> l.number() != null)
-                .collect(Collectors.groupingBy(Line::total, TreeMap::new, Collectors.toList()));
+        List<List<Line>> plans = debtLines.stream().filter(l -> l.number() != null)
+                .collect(Collectors.groupingBy(l -> installmentKey(l.tx().getDescription(), l.total()),
+                        TreeMap::new, Collectors.toList()))
+                .values().stream().sorted(Comparator.comparing(lines -> lines.get(0).total())).toList();
 
         List<OpenDebt> debts = new ArrayList<>();
-        for (List<Line> lines : plans.values()) {
+        for (List<Line> lines : plans) {
             Rhythm rhythm = planRhythm(series, lines);
             // A cobrança que veio sem número também mostra que o plano segue vivo
             if (leftBehind(rhythm, Stream.concat(lines.stream(), unnumbered.stream()).toList(), counted)) continue;
@@ -211,7 +212,7 @@ public class RecurringDebtResolver {
             // Sem número, só é outra dívida o que veio depois do fim do plano
             unnumbered = unnumbered.stream().filter(l -> YearMonth.from(l.day()).isAfter(end)).toList();
         }
-        Set<String> keys = plans.values().stream().flatMap(lines -> keysOf(lines).stream())
+        Set<String> keys = plans.stream().flatMap(lines -> keysOf(lines).stream())
                 .collect(Collectors.toUnmodifiableSet());
         for (List<Line> lines : separateDebts(series, unnumbered)) {
             Rhythm rhythm = rhythmOf(series, lines, lines.size() == whole);
@@ -387,29 +388,41 @@ public class RecurringDebtResolver {
     /**
      * Os vencimentos das parcelas que o extrato não mostra pagas. O extrato pode
      * começar no meio, então as anteriores à menor vista estão pagas. O plano
-     * está no fim da sequência que parte dela; a parcela vista além de um buraco
-     * foi adiantada, e não quita as do meio.
+     * está na última parcela paga no prazo, e o buraco antes dela é falha do
+     * extrato; a parcela adiantada não quita as do meio.
      */
     private static List<LocalDate> owedInstallments(Rhythm rhythm, List<Line> lines) {
-        Map<Integer, LocalDate> paidOn = lines.stream().collect(Collectors.toMap(Line::number, Line::day,
-                (a, b) -> a.isAfter(b) ? a : b));
-        int reached = reached(lines);
-        YearMonth last = InstallmentCalendar.monthOf(paidOn, reached);
+        Set<Integer> seen = lines.stream().map(Line::number).collect(Collectors.toSet());
+        TreeMap<Integer, LocalDate> onSchedule = onSchedule(lines);
+        int reached = onSchedule.lastKey();
+        YearMonth last = InstallmentCalendar.monthOf(onSchedule, reached);
         List<LocalDate> owed = new ArrayList<>();
         for (int number = reached + 1; number <= lines.get(0).total(); number++) {
             LocalDate due = InstallmentCalendar.dayIn(last.plusMonths(number - reached), rhythm.anchorDay());
             if (rhythm.endsAt() != null && due.isAfter(rhythm.endsAt())) break;
-            if (!paidOn.containsKey(number)) owed.add(due);
+            if (!seen.contains(number)) owed.add(due);
         }
         return owed;
     }
 
-    /** A última parcela da sequência que parte da menor vista. */
-    private static int reached(List<Line> lines) {
-        Set<Integer> seen = lines.stream().map(Line::number).collect(Collectors.toSet());
-        int current = Collections.min(seen);
-        while (seen.contains(current + 1)) current++;
-        return current;
+    /**
+     * As parcelas até onde o plano chegou, com o dia de cada uma. Depois de um
+     * buraco, a que caiu antes do mês que a sequência esperava foi adiantada e
+     * fica de fora.
+     */
+    private static TreeMap<Integer, LocalDate> onSchedule(List<Line> lines) {
+        TreeMap<Integer, LocalDate> paidOn = lines.stream().collect(Collectors.toMap(Line::number, Line::day,
+                (a, b) -> a.isAfter(b) ? a : b, TreeMap::new));
+        int reached = paidOn.firstKey();
+        for (int number : List.copyOf(paidOn.tailMap(reached, false).keySet())) {
+            YearMonth expected = InstallmentCalendar.monthOf(paidOn, reached).plusMonths(number - reached);
+            if (number > reached + 1 && InstallmentCalendar.monthOf(paidOn, number).isBefore(expected)) {
+                paidOn.remove(number);
+            } else {
+                reached = number;
+            }
+        }
+        return paidOn;
     }
 
     /** Dívida sem número de parcela: vence a cada ciclo, até o fim da janela. */
@@ -457,7 +470,7 @@ public class RecurringDebtResolver {
     }
 
     private static BigDecimal latestInstallment(List<Line> lines) {
-        int reached = reached(lines);
+        int reached = onSchedule(lines).lastKey();
         return lines.stream().filter(l -> l.number() == reached)
                 .max(Comparator.comparing(Line::day)).map(RecurringDebtResolver::charged).orElseThrow();
     }
