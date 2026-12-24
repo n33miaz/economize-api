@@ -40,13 +40,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * autentica, que revogar corta na chamada seguinte, e que a consulta do
  * histórico entrega as compras do dono da chave e de mais ninguém.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        // Banco PRÓPRIO desta suíte. O H2 padrão dos testes ("testdb") é um só
-        // para todos os contextos, e cada contexto que fecha o derruba com
-        // create-drop: com o contexto desta suíte em cache, as tabelas sumiam
-        // no meio da execução completa ("Table USERS not found"), embora a
-        // suíte passasse sozinha
-        properties = "spring.datasource.url=jdbc:h2:mem:integration-keys;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @DisplayName("Chave de integração de ponta a ponta (V44)")
 class IntegrationKeyFlowTest {
 
