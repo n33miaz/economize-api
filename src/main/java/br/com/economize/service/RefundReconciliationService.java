@@ -189,9 +189,7 @@ public class RefundReconciliationService {
                 if (comparacao.relacao() == Relacao.OUTRA_COMPRA) continue;
 
                 BankTransaction compra = citada.compra();
-                BigDecimal resta = restante(compra, abatidoAgora);
-                if (comparacao.relacao() == Relacao.INTEIRO
-                        && resta.compareTo(compra.getAmount().abs()) == 0) {
+                if (comparacao.relacao() == Relacao.INTEIRO && intacta(compra, abatidoAgora)) {
                     consumidos.add(compra.getId());
                     consumidos.add(credito.getId());
                     pares.add(parInteiro(user, compra, credito));
@@ -220,18 +218,17 @@ public class RefundReconciliationService {
                 // voltaria a ser pareado e relatado a cada passada.
                 List<BankTransaction> ligados =
                         devolucoes.computeIfAbsent(compra.getId(), k -> new ArrayList<>());
+                BigDecimal resta = restante(compra, abatidoAgora);
                 BigDecimal parte = parteDevolvida(credito, compra, ligados, resta);
                 BigDecimal abate = parte.min(resta);
-                BigDecimal excedente = parte.subtract(abate);
+                BigDecimal excedente = excedenteDoCredito(credito, parte, abate);
                 if (excedente.signum() > 0) {
-                    excedente = credito.getAmount().subtract(abate).max(BigDecimal.ZERO);
                     log.warn("Estorno maior que o que restava da compra: crédito {} de {}, "
                                     + "abatido {}, excedente {} fora das somas, compra {}, user={}",
                             credito.getId(), credito.getAmount(), abate, excedente,
                             compra.getId(), user.getId());
-                } else {
-                    relataCotacao(user, compra, credito, abate);
                 }
+                relataCotacao(user, compra, credito, abate, excedente);
                 parciais.add(new Partial(compra.getId(), credito.getId(),
                         abate, compra.getAmount().abs(),
                         compra.getDescription(), credito.getDescription(), excedente));
@@ -338,17 +335,32 @@ public class RefundReconciliationService {
      */
     private static Pair parInteiro(User user, BankTransaction compra, BankTransaction credito) {
         BigDecimal valor = compra.getAmount().abs();
-        relataCotacao(user, compra, credito, valor);
+        relataCotacao(user, compra, credito, valor, BigDecimal.ZERO);
         return new Pair(compra.getId(), credito.getId(), valor,
                 compra.getDate().toLocalDate().toString(),
                 credito.getDate().toLocalDate().toString(),
                 compra.getDescription(), credito.getDescription());
     }
 
+    /**
+     * O que do crédito não coube na compra, na moeda da conta e pela cotação do
+     * PRÓPRIO crédito.
+     *
+     * <p>{@code parte} e {@code abate} estão na cotação da compra, e o crédito
+     * na dele. Subtrair um do outro misturava as duas: com a cotação em queda,
+     * o excedente saía zero. A proporção que não coube não tem moeda. Sem valor
+     * original a parte é o próprio crédito, e isto é a diferença simples.
+     */
+    private static BigDecimal excedenteDoCredito(BankTransaction credito, BigDecimal parte, BigDecimal abate) {
+        BigDecimal naoCoube = parte.subtract(abate);
+        if (naoCoube.signum() <= 0) return BigDecimal.ZERO;
+        return credito.getAmount().multiply(naoCoube).divide(parte, CASAS_DO_VALOR, RoundingMode.HALF_UP);
+    }
+
     /** Diz no log o que o crédito trouxe a mais, ou a menos, só por ser de outro dia. */
     private static void relataCotacao(User user, BankTransaction compra, BankTransaction credito,
-                                      BigDecimal devolvido) {
-        BigDecimal diferenca = credito.getAmount().subtract(devolvido);
+                                      BigDecimal devolvido, BigDecimal excedente) {
+        BigDecimal diferenca = credito.getAmount().subtract(devolvido).subtract(excedente);
         if (diferenca.signum() == 0) return;
         log.warn("Estorno em outra moeda: crédito {} de {}, devolvido {} da compra {}, "
                         + "diferença de cotação {} fora das somas, user={}",
@@ -528,10 +540,12 @@ public class RefundReconciliationService {
             // certa. O convertido não descarta: a mais recente continua sendo a
             // escolhida, e o crédito maior que ela fica sem par, como sempre foi
             if (comparacao.pelosOriginais() && comparacao.relacao() == Relacao.OUTRA_COMPRA) continue;
-            // O mesmo valor na moeda da compra diz QUAL delas voltou. Sem ele,
-            // a compra mais RECENTE que ainda cabe: quem compra duas vezes na
-            // mesma loja recebe de volta a compra mais próxima
-            boolean exata = comparacao.exata() && mesmaConta(credito, candidata);
+            // O mesmo valor na moeda da compra diz QUAL delas voltou, se ela
+            // ainda está intacta: a que já voltou em parte não tem como voltar
+            // inteira. Sem isso, a compra mais RECENTE que ainda cabe: quem
+            // compra duas vezes na mesma loja recebe de volta a mais próxima
+            boolean exata = comparacao.exata() && intacta(candidata, abatidoAgora)
+                    && mesmaConta(credito, candidata);
             if (escolhida == null || (exata && !escolhida.exata())
                     || (exata == escolhida.exata()
                             && candidata.getDate().isAfter(escolhida.compra().getDate()))) {
@@ -557,7 +571,7 @@ public class RefundReconciliationService {
                                              Map<UUID, BigDecimal> abatidoAgora) {
         // Compra já abatida em parte não vale mais o valor bruto: o crédito do
         // tamanho dela inteira deixou de ser par exato, e sem par exato não marca
-        if (restante(compra, abatidoAgora).compareTo(compra.getAmount().abs()) != 0) return false;
+        if (!intacta(compra, abatidoAgora)) return false;
         // A compra vem ANTES do estorno, nunca depois: dinheiro não volta de uma
         // compra que ainda não aconteceu
         if (compra.getDate().isAfter(credito.getDate())) return false;
@@ -613,9 +627,10 @@ public class RefundReconciliationService {
      *
      * @param refundedAmount o que foi ABATIDO da compra — nunca mais do que
      *                       restava dela
-     * @param excessAmount   o que o crédito trouxe além do que restava; zero no
-     *                       caso comum. Não é receita nem abate: fica dito aqui
-     *                       para não sumir
+     * @param excessAmount   o que o crédito trouxe além do que restava, na moeda
+     *                       da conta e pela cotação dele; zero no caso comum.
+     *                       Não é receita nem abate: fica dito aqui para não
+     *                       sumir
      */
     public record Partial(UUID purchaseId, UUID refundId, BigDecimal refundedAmount,
                           BigDecimal purchaseAmount, String purchaseDescription,
@@ -657,6 +672,11 @@ public class RefundReconciliationService {
         return compra.getAmount().abs().subtract(jaGravado)
                 .subtract(abatidoAgora.getOrDefault(compra.getId(), BigDecimal.ZERO))
                 .max(BigDecimal.ZERO);
+    }
+
+    /** Nada da compra voltou ainda: só assim um crédito a devolve INTEIRA. */
+    private static boolean intacta(BankTransaction compra, Map<UUID, BigDecimal> abatidoAgora) {
+        return restante(compra, abatidoAgora).compareTo(compra.getAmount().abs()) == 0;
     }
 
     /** Linha que já saiu das somas por outro motivo não entra na varredura. */
