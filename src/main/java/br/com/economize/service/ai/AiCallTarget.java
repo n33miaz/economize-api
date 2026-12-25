@@ -16,8 +16,15 @@ package br.com.economize.service.ai;
 public record AiCallTarget(AiProvider provider, String model, String endpoint,
                            String apiKey, Integer maxTokens, ServerOptions server) {
 
-    /** {@code reasoningEffort} nulo não é enviado. */
+    /**
+     * {@code reasoningEffort} nulo não é enviado. Em branco vale nulo: a variável
+     * de ambiente pode existir vazia.
+     */
     public record ServerOptions(double temperature, String reasoningEffort) {
+
+        public ServerOptions {
+            reasoningEffort = reasoningEffort == null || reasoningEffort.isBlank() ? null : reasoningEffort;
+        }
     }
 
     /** Chamada na chave do usuário. */

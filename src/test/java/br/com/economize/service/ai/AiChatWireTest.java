@@ -19,6 +19,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -84,6 +86,8 @@ class AiChatWireTest {
 
     @Autowired
     private AiChatCallerFactory factory;
+    @Autowired
+    private OpenAiCompatibleChatClient client;
     @Autowired
     private AiCategorySuggester suggester;
     @Autowired
@@ -154,6 +158,21 @@ class AiChatWireTest {
         assertThat(JSON.readTree(sent.body())).isEqualTo(JSON.readTree("""
                 {"model":"user-model","messages":[{"role":"system","content":"s"},{"role":"user","content":"a"},
                 {"role":"assistant","content":"b"},{"role":"user","content":"c"}]%s}""".formatted(limit)));
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", "  "})
+    @DisplayName("Server key: a null or blank reasoning effort is left out of the body")
+    void blankReasoningEffort(String effort) throws Exception {
+        AiCallTarget target = new AiCallTarget(null, "server-model", url("/chat/completions"), SERVER_KEY, null,
+                new AiCallTarget.ServerOptions(0.7, effort));
+
+        assertThat(client.complete(target, "s", "u", null)).isEqualTo("olá ✓");
+
+        assertThat(JSON.readTree(onlyRequest().body())).isEqualTo(JSON.readTree("""
+                {"model":"server-model","stream":false,"temperature":0.7,"messages":[
+                {"role":"system","content":"s"},{"role":"user","content":"u"}]}"""));
     }
 
     @Test
