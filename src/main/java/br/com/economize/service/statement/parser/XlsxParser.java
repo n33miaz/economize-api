@@ -1,6 +1,7 @@
 package br.com.economize.service.statement.parser;
 
 import br.com.economize.config.StatementImportProperties;
+import br.com.economize.service.RefundReconciliationService;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.poi.openxml4j.util.ZipSecureFile;
 import org.apache.poi.ss.usermodel.Cell;
@@ -122,6 +123,10 @@ public class XlsxParser implements StatementParserStrategy {
                 BigDecimal value = card ? written.negate() : written;
                 String desc = descCol >= 0 ? readString(row.getCell(descCol)) : "";
                 if (desc == null) desc = "";
+                // A mesma regra do CSV e da conexão bancária: o que entra no cartão
+                // é estorno anunciado (neutro) ou pagamento da fatura (interno)
+                boolean cardCredit = card && value.signum() > 0;
+                boolean refund = cardCredit && RefundReconciliationService.anunciaEstorno(desc);
                 // Na fatura o id segue o de quando o sinal e o título não eram
                 // lidos: a planilha já importada é reconhecida, e não duplica
                 out.add(ParsedTransaction.builder()
@@ -130,6 +135,8 @@ public class XlsxParser implements StatementParserStrategy {
                         .amount(value)
                         .description(desc)
                         .date(date)
+                        .internalTransfer(cardCredit && !refund)
+                        .refunded(refund)
                         .build());
             }
         } catch (org.apache.poi.UnsupportedFileFormatException e) {
