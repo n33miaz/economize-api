@@ -2,11 +2,14 @@ package br.com.economize.service.statement.parser;
 
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellStyle;
+import org.apache.poi.ss.usermodel.FormulaError;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -39,7 +42,7 @@ class XlsxParserTest {
             Sheet sheet = wb.createSheet("Extrato");
             Row header = sheet.createRow(0);
             for (int i = 0; i < cabecalho.length; i++) {
-                header.createCell(i).setCellValue(cabecalho[i]);
+                if (cabecalho[i] != null) header.createCell(i).setCellValue(cabecalho[i]);
             }
             CellStyle estiloData = wb.createCellStyle();
             estiloData.setDataFormat(wb.getCreationHelper().createDataFormat().getFormat("dd/mm/yyyy"));
@@ -155,6 +158,116 @@ class XlsxParserTest {
     }
 
     @Test
+    @DisplayName("Fatura de cartão em planilha: compra sai, pagamento entra, e o título é a descrição")
+    void faturaDeCartao() throws IOException {
+        List<ParsedTransaction> semCategoria = parser.parse(planilha(
+                new String[] { "date", "title", "amount" },
+                new Object[][] { { "2026-03-05", "CAFE", 8 }, { "2026-03-06", "Pagamento recebido", "-500,00" } }));
+        List<ParsedTransaction> comCategoria = parser.parse(planilha(
+                new String[] { "date", "category", "title", "amount" },
+                new Object[][] { { "2026-03-05", "outros", "CAFE", 8 } }));
+
+        assertThat(semCategoria).extracting(tx -> tx.getAmount().stripTrailingZeros().toPlainString())
+                .containsExactly("-8", "500");
+        assertThat(semCategoria).extracting(ParsedTransaction::getType).containsExactly("DEBIT", "CREDIT");
+        assertThat(semCategoria).extracting(ParsedTransaction::getDescription)
+                .containsExactly("CAFE", "Pagamento recebido");
+        assertThat(comCategoria).singleElement()
+                .extracting(ParsedTransaction::getType).isEqualTo("DEBIT");
+    }
+
+    @Test
+    @DisplayName("Fatura em planilha com célula vazia formatada nas pontas do cabeçalho ainda é fatura")
+    void faturaComCelulaVaziaNasPontas() throws IOException {
+        assertThat(parser.parse(planilha(
+                new String[] { "date", "title", "amount", "" },
+                new Object[][] { { "2026-03-05", "CAFE", 8 } }))).singleElement()
+                .extracting(ParsedTransaction::getType).isEqualTo("DEBIT");
+        assertThat(parser.parse(planilha(
+                new String[] { " ", "date", "title", "amount", "", "" },
+                new Object[][] { { null, "2026-03-05", "CAFE", 8 } }))).singleElement()
+                .extracting(ParsedTransaction::getType).isEqualTo("DEBIT");
+    }
+
+    @Test
+    @DisplayName("Célula vazia no meio do cabeçalho não é fatura, nem com outra no fim")
+    void celulaVaziaNoMeioNaoEFatura() throws IOException {
+        assertThat(parser.parse(planilha(
+                new String[] { "date", "", "title", "amount", "" },
+                new Object[][] { { "2026-03-05", "x", "CAFE", -8 } }))).singleElement()
+                .extracting(ParsedTransaction::getType).isEqualTo("DEBIT");
+    }
+
+    @Test
+    @DisplayName("Célula que não existe no cabeçalho conta como nome vazio")
+    void celulaInexistenteNoCabecalho() throws IOException {
+        // células 0, 2 e 3: não é o cabeçalho da fatura, e o sinal é o da planilha
+        assertThat(parser.parse(planilha(
+                new String[] { "date", null, "title", "amount" },
+                new Object[][] { { "2026-03-05", "x", "CAFE", -8 } }))).singleElement()
+                .extracting(ParsedTransaction::getType).isEqualTo("DEBIT");
+        // nas pontas ela não conta, como a célula vazia
+        assertThat(parser.parse(planilha(
+                new String[] { null, "date", "title", "amount" },
+                new Object[][] { { null, "2026-03-05", "CAFE", 8 } }))).singleElement()
+                .extracting(ParsedTransaction::getType).isEqualTo("DEBIT");
+    }
+
+    @Test
+    @DisplayName("Número sem formato de data e sem valor ao lado é rodapé, e não recusa")
+    void contagemNoRodapeEPulada() throws IOException {
+        assertThat(parser.parse(planilha(
+                new String[] { "Data", "Valor" },
+                new Object[][] { { "05/03/2026", 10 }, { 1, null } }))).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("Data calculada por fórmula é lida: a linha não some")
+    void dataDeFormula() throws IOException {
+        try (XSSFWorkbook wb = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            Sheet sheet = wb.createSheet("Extrato");
+            Row header = sheet.createRow(0);
+            header.createCell(0).setCellValue("Data");
+            header.createCell(1).setCellValue("Valor");
+            CellStyle estiloData = wb.createCellStyle();
+            estiloData.setDataFormat(wb.getCreationHelper().createDataFormat().getFormat("dd/mm/yyyy"));
+            String[] formulas = { "DATE(2026,3,5)", "\"05/03/\"&\"2026\"" };
+            for (int i = 0; i < formulas.length; i++) {
+                Row row = sheet.createRow(i + 1);
+                Cell data = row.createCell(0);
+                data.setCellFormula(formulas[i]);
+                data.setCellStyle(estiloData);
+                row.createCell(1).setCellValue(-8);
+            }
+            wb.getCreationHelper().createFormulaEvaluator().evaluateAll();
+            wb.write(out);
+
+            assertThat(parser.parse(new ByteArrayInputStream(out.toByteArray())))
+                    .extracting(tx -> tx.getDate().toLocalDate())
+                    .containsExactly(LocalDate.of(2026, 3, 5), LocalDate.of(2026, 3, 5));
+        }
+    }
+
+    @Test
+    @DisplayName("Fatura em planilha: o id é o de quando o sinal e o título não eram lidos")
+    void idDaFaturaNaoMuda() throws IOException {
+        assertThat(parser.parse(planilha(
+                new String[] { "date", "title", "amount" },
+                new Object[][] { { "2026-03-05", "CAFE", 8 }, { "2026-03-05", "PADARIA", 8 } })))
+                .extracting(ParsedTransaction::getExternalId)
+                .containsExactly("XLSX-20260305-8-0-0", "XLSX-20260305-8-0-1");
+    }
+
+    @Test
+    @DisplayName("Cabeçalho parecido com o da fatura mantém o sinal da planilha")
+    void cabecalhoParecidoNaoInverte() throws IOException {
+        assertThat(parser.parse(planilha(
+                new String[] { "date", "title", "amount", "balance" },
+                new Object[][] { { "2026-03-05", "CAFE", -8, 100 } }))).singleElement()
+                .extracting(ParsedTransaction::getType).isEqualTo("DEBIT");
+    }
+
+    @Test
     @DisplayName("Sem coluna de data ou de valor, recusa com mensagem que ensina")
     void recusaSemColunasObrigatorias() throws IOException {
         InputStream semValor = planilha(
@@ -214,6 +327,77 @@ class XlsxParserTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Linha 3")
                 .hasMessageContaining("abc");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"1,234", "100,", "1.23.456,00", "100R$50", "1234567890123456"})
+    @DisplayName("Texto fora da forma de um valor recusa como no CSV")
+    void formaErradaRecusa(String escrito) throws IOException {
+        InputStream arquivo = planilha(new String[] { "Data", "Valor" }, new Object[][] { { "05/03/2026", escrito } });
+
+        assertThatThrownBy(() -> parser.parse(arquivo))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Linha 2")
+                .hasMessageContaining(escrito);
+    }
+
+    @Test
+    @DisplayName("Célula numérica maior que a coluna do banco recusa com a linha")
+    void numeroMaiorQueAColuna() throws IOException {
+        assertThat(parser.parse(planilha(new String[] { "Data", "Valor" },
+                new Object[][] { { "05/03/2026", 123456789012345d } }))).hasSize(1);
+        for (double grande : new double[] { 1e15, -1e15, 1e20 }) {
+            InputStream arquivo = planilha(new String[] { "Data", "Valor" },
+                    new Object[][] { { "05/03/2026", grande } });
+            assertThatThrownBy(() -> parser.parse(arquivo))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("Linha 2");
+        }
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"número", "data", "lógico", "fórmula", "fórmula sem resultado", "erro", "erro de fórmula"})
+    @DisplayName("Primeira linha com célula que não é texto: a coluna fica sem nome, e nunca é erro 500")
+    void cabecalhoQueNaoETexto(String tipo) throws IOException {
+        // ao lado das colunas certas, a célula só não tem nome
+        assertThat(parser.parse(cabecalhoCom(tipo, "Data", "Valor"))).singleElement()
+                .satisfies(tx -> assertThat(tx.getAmount()).isEqualByComparingTo("-8"));
+        // sem elas, o arquivo é recusado
+        InputStream semColunas = cabecalhoCom(tipo, "Extrato", "Conta");
+        assertThatThrownBy(() -> parser.parse(semColunas))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Data e Valor");
+    }
+
+    private InputStream cabecalhoCom(String tipo, String data, String valor) throws IOException {
+        try (XSSFWorkbook wb = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            Sheet sheet = wb.createSheet("Extrato");
+            Row header = sheet.createRow(0);
+            header.createCell(0).setCellValue(data);
+            header.createCell(1).setCellValue(valor);
+            Cell cell = header.createCell(2);
+            switch (tipo) {
+                case "número" -> cell.setCellValue(12.5);
+                case "data" -> {
+                    CellStyle style = wb.createCellStyle();
+                    style.setDataFormat(wb.getCreationHelper().createDataFormat().getFormat("dd/mm/yyyy"));
+                    cell.setCellStyle(style);
+                    cell.setCellValue(LocalDate.of(2026, 3, 5));
+                }
+                case "lógico" -> cell.setCellValue(true);
+                case "erro" -> cell.setCellErrorValue(FormulaError.DIV0.getCode());
+                case "erro de fórmula" -> cell.setCellFormula("1/0");
+                default -> cell.setCellFormula("2+3");
+            }
+            if (!tipo.equals("fórmula sem resultado")) {
+                wb.getCreationHelper().createFormulaEvaluator().evaluateAll();
+            }
+            Row row = sheet.createRow(1);
+            row.createCell(0).setCellValue("05/03/2026");
+            row.createCell(1).setCellValue(-8);
+            wb.write(out);
+            return new ByteArrayInputStream(out.toByteArray());
+        }
     }
 
     @Test

@@ -102,11 +102,13 @@ final class MercadoPagoSettlementLayout {
         return new MercadoPagoSettlementLayout(id, tipo, meio, canal, valor, data);
     }
 
-    ParsedTransaction map(Row row) {
-        String id = text(row.getCell(idCol));
-        BigDecimal amount = number(row.getCell(valorCol));
-        OffsetDateTime date = date(row.getCell(dataCol));
-        if (id == null || id.isBlank() || amount == null || date == null) return null;
+    /** Sem id não é lançamento (rodapé, total): o valor nem é lido. */
+    ParsedTransaction map(Row row, int lineNumber) {
+        String id = id(row.getCell(idCol), lineNumber);
+        if (id == null || id.isBlank()) return null;
+        BigDecimal amount = XlsxParser.readNumber(row.getCell(valorCol), lineNumber);
+        OffsetDateTime date = date(row.getCell(dataCol), lineNumber);
+        if (amount == null || date == null) return null;
 
         List<String> parts = new ArrayList<>();
         String tipo = text(row.getCell(tipoCol));
@@ -149,13 +151,16 @@ final class MercadoPagoSettlementLayout {
      * já é dia seguinte em UTC, e a transação cairia no mês errado da análise.
      * Depois de escolhido o dia, ele entra à meia-noite UTC como nos outros
      * leitores, para a chave do ledger de reconciliação ser a mesma.
+     *
+     * @return nulo só quando a célula está vazia; preenchida e ilegível recusa o arquivo
      */
-    private static OffsetDateTime date(Cell cell) {
-        if (cell == null) return null;
-        if (cell.getCellType() == CellType.NUMERIC && DateUtil.isCellDateFormatted(cell)) {
+    private static OffsetDateTime date(Cell cell, int lineNumber) {
+        CellType type = XlsxParser.contentType(cell, "a data", lineNumber);
+        if (type == CellType.ERROR) throw XlsxParser.unreadable("a data", cell, lineNumber);
+        if (type == CellType.NUMERIC && DateUtil.isCellDateFormatted(cell)) {
             return cell.getLocalDateTimeCellValue().toLocalDate().atStartOfDay().atOffset(ZoneOffset.UTC);
         }
-        String raw = text(cell);
+        String raw = text(cell, type);
         if (raw == null || raw.isBlank()) return null;
         raw = raw.trim();
         try {
@@ -172,26 +177,32 @@ final class MercadoPagoSettlementLayout {
         try {
             return LocalDate.parse(raw, TEXT_DATE).atStartOfDay().atOffset(ZoneOffset.UTC);
         } catch (Exception e) {
-            return null;
+            throw AmountReader.unreadable("a data", raw, lineNumber);
         }
     }
 
-    private static BigDecimal number(Cell cell) {
-        if (cell == null) return null;
-        if (cell.getCellType() == CellType.NUMERIC) return BigDecimal.valueOf(cell.getNumericCellValue());
-        String raw = text(cell);
-        if (raw == null || raw.isBlank()) return null;
-        try {
-            // o export usa ponto decimal ("325.41"); vírgula fica coberta por precaução
-            return new BigDecimal(raw.trim().replace(",", "."));
-        } catch (Exception e) {
-            return null;
-        }
+    /**
+     * Um id só pode ser texto ou número. Qualquer outra coisa daria o mesmo id a
+     * linhas diferentes, e só a primeira seria importada.
+     *
+     * @return nulo só quando a célula está vazia
+     */
+    private static String id(Cell cell, int lineNumber) {
+        CellType type = XlsxParser.contentType(cell, "o id", lineNumber);
+        boolean readable = type == CellType.BLANK || type == CellType.STRING
+                || type == CellType.NUMERIC && !DateUtil.isCellDateFormatted(cell);
+        if (!readable) throw XlsxParser.unreadable("o id", cell, lineNumber);
+        return text(cell, type);
     }
 
+    /** Texto da descrição: o que não dá para ler fica de fora, e não custa o arquivo. */
     private static String text(Cell cell) {
-        if (cell == null) return null;
-        return switch (cell.getCellType()) {
+        if (cell == null || XlsxParser.lacksResult(cell)) return null;
+        return text(cell, XlsxParser.contentType(cell, "a descrição", cell.getRowIndex() + 1));
+    }
+
+    private static String text(Cell cell, CellType type) {
+        return switch (type) {
             case STRING -> cell.getStringCellValue();
             case NUMERIC -> {
                 double v = cell.getNumericCellValue();

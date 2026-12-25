@@ -25,31 +25,14 @@ import java.util.regex.Pattern;
 @Component
 public class TxtParser implements StatementParserStrategy {
 
-    /*
-     * Procura como a forma antiga,
-     * "(data)\s+(.+?)\s+(valor)" com find(), mas sem a volta atrás que a fazia
-     * explodir: com espaços sobrando na linha, os dois \s+ e a descrição
-     * disputavam os mesmos brancos (custo cúbico no tamanho da corrida), e o
-     * find() recomeçava em cada data da linha (custo quadrático).
-     *
-     * - Os brancos depois da data e antes do valor são possessivos: devolvê-los
-     *   nunca mudava o resultado, só o tempo.
-     * - A descrição termina sempre num caractere não branco; terminar no meio
-     *   de uma corrida de brancos dava o mesmo valor, tentado de novo.
-     * - O segundo ramo guarda o caso raro "data, 3+ brancos e valor", em que a
-     *   forma antiga devolvia um branco como descrição (vazia após o trim).
-     *
-     * O valor vem com milhar separado ou com os dígitos corridos, sempre inteiro.
-     * O teto de 15 dígitos é o que a coluna do banco guarda: corrida maior (linha
-     * digitável de boleto) é descrição, e cada tentativa tem custo constante.
-     */
-    private static final Pattern LINE = Pattern.compile(
-            "(\\d{2}/\\d{2}/\\d{4})(?:\\s++(.+?)(?<=\\S)|\\s(\\s))\\s++"
-                    + "(-?R?\\$?\\s?"
-                    + "(?:\\d{1,3}(?:[.\\s]\\d{3}(?!\\d)){1,4}+|\\d{1,15}+(?!\\d))(?:,\\d{1,2})?)");
+    /** A data seguida de branco; o resto da linha é a descrição e o valor. */
+    private static final Pattern START = Pattern.compile("(\\d{2}/\\d{2}/\\d{4})[\\s\\h]");
 
-    /** Onde uma tentativa pode começar: a data seguida de branco. */
-    private static final Pattern INICIO = Pattern.compile("\\d{2}/\\d{2}/\\d{4}\\s");
+    /** Separadores de linha que o {@code readLine} não quebra. */
+    private static final Pattern LINE_BREAK = Pattern.compile("[\\u0085\\u2028\\u2029]");
+
+    /** Mais que isto numa linha não é cabeçalho. */
+    private static final int MAX_HEADER_LENGTH = 1000;
 
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("dd/MM/yyyy");
 
@@ -63,10 +46,19 @@ public class TxtParser implements StatementParserStrategy {
         List<ParsedTransaction> result = new ArrayList<>();
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
             String line;
+            long lineNumber = 0;
             Map<String, Integer> occurrences = new HashMap<>();
+            CsvParser.HeaderInfo header = null;
             while ((line = reader.readLine()) != null) {
-                ParsedTransaction tx = parseLine(line, occurrences);
-                if (tx != null) result.add(tx);
+                lineNumber++;
+                for (String part : LINE_BREAK.split(line)) {
+                    if (part.indexOf('\t') >= 0 && part.length() <= MAX_HEADER_LENGTH) {
+                        CsvParser.HeaderInfo found = CsvParser.tryHeader(part, 0, '\t');
+                        if (found != null) header = found;
+                    }
+                    ParsedTransaction tx = parseLine(part, lineNumber, header, occurrences);
+                    if (tx != null) result.add(tx);
+                }
             }
         } catch (IOException e) {
             throw new IllegalStateException("Falha ao ler TXT", e);
@@ -74,27 +66,21 @@ public class TxtParser implements StatementParserStrategy {
         return result;
     }
 
-    private ParsedTransaction parseLine(String line, Map<String, Integer> occurrences) {
-        Matcher matcher = primeiraOcorrencia(line);
-        if (matcher == null) return null;
-        String date = matcher.group(1);
-        String desc = matcher.group(2) != null ? matcher.group(2).trim() : matcher.group(3).trim();
-        String rawValue = matcher.group(4).replace("R$", "").replace(" ", "").trim();
-        boolean negative = rawValue.startsWith("-");
-        if (negative) rawValue = rawValue.substring(1);
-        BigDecimal value;
-        try {
-            value = new BigDecimal(rawValue.replace(".", "").replace(",", "."));
-            if (negative) value = value.negate();
-        } catch (NumberFormatException e) {
-            return null;
-        }
+    private ParsedTransaction parseLine(String line, long lineNumber, CsvParser.HeaderInfo header,
+                                        Map<String, Integer> occurrences) {
+        Matcher start = START.matcher(line);
+        if (!start.find()) return null;
         OffsetDateTime parsedDate;
         try {
-            parsedDate = LocalDate.parse(date, DATE).atStartOfDay().atOffset(ZoneOffset.UTC);
+            parsedDate = LocalDate.parse(start.group(1), DATE).atStartOfDay().atOffset(ZoneOffset.UTC);
         } catch (Exception e) {
             return null;
         }
+        // Data sem valor não é lançamento: período do extrato, agência, taxa
+        TextAmount amount = TextAmount.find(line, start.end(1), amountCell(line, start.group(1), header), lineNumber);
+        if (amount == null) return null;
+        BigDecimal value = amount.value();
+        String desc = line.substring(start.end(1), amount.start()).trim();
         return ParsedTransaction.builder()
                 .externalId(rowId("TXT", parsedDate, value, desc, occurrences))
                 .type(value.signum() >= 0 ? "CREDIT" : "DEBIT")
@@ -102,6 +88,23 @@ public class TxtParser implements StatementParserStrategy {
                 .description(desc)
                 .date(parsedDate)
                 .build();
+    }
+
+    /**
+     * Onde está o valor na coluna que o cabeçalho nomeia. Só a tabulação separa
+     * colunas sem dúvida, e só com a linha tendo as mesmas colunas do cabeçalho.
+     *
+     * @return -1 quando as colunas do arquivo não dizem
+     */
+    private static int amountCell(String line, String date, CsvParser.HeaderInfo header) {
+        if (header == null) return -1;
+        String[] cells = line.split("\t");
+        if (cells.length != header.columns() || !cells[header.dateIdx()].strip().equals(date)) return -1;
+        String cell = cells[header.amountIdx()];
+        if (cell.isBlank()) return -1;
+        int start = cell.indexOf(cell.strip());
+        for (int i = 0; i < header.amountIdx(); i++) start += cells[i].length() + 1;
+        return start;
     }
 
     /**
@@ -120,38 +123,5 @@ public class TxtParser implements StatementParserStrategy {
                 + "-" + Integer.toHexString(text.hashCode());
         int occurrence = occurrences.merge(key, 1, Integer::sum) - 1;
         return key + "-" + occurrence;
-    }
-
-    /**
-     * O mesmo que {@code LINE.matcher(line).find()}, em tempo linear.
-     *
-     * <p>Se a tentativa numa data falha, nenhuma data adiante pode dar certo:
-     * a descrição da primeira alcançaria qualquer "branco + valor" que servisse
-     * à segunda. A única coisa que corta esse alcance é um separador de linha
-     * que o {@code readLine} não quebra (U+0085, U+2028, U+2029), porque o
-     * {@code .} não o atravessa; por isso a busca recomeça depois dele, e não na
-     * data seguinte. Sem isso o find() refazia a varredura a partir de cada
-     * data, e uma linha de 5 MB com datas coladas levava minutos.
-     */
-    private static Matcher primeiraOcorrencia(String line) {
-        Matcher inicio = INICIO.matcher(line);
-        Matcher matcher = LINE.matcher(line);
-        int de = 0;
-        while (de < line.length() && inicio.find(de)) {
-            matcher.region(inicio.start(), line.length());
-            if (matcher.lookingAt()) return matcher;
-            int quebra = proximaQuebra(line, inicio.start());
-            if (quebra < 0) return null;
-            de = quebra + 1;
-        }
-        return null;
-    }
-
-    private static int proximaQuebra(String line, int de) {
-        for (int i = de; i < line.length(); i++) {
-            char c = line.charAt(i);
-            if (c == '\u0085' || c == '\u2028' || c == '\u2029') return i;
-        }
-        return -1;
     }
 }

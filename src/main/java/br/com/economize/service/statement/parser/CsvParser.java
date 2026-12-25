@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.StringReader;
+import java.io.UncheckedIOException;
 import java.math.BigDecimal;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
@@ -24,9 +25,11 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -50,11 +53,27 @@ public class CsvParser implements StatementParserStrategy {
     private static final int HEADER_SEARCH_LIMIT = 20;
     private static final Pattern ACCENTS = Pattern.compile("\\p{M}+");
 
-    /** "1.234" e "1.234.567": ponto de milhar, sem centavos. */
-    private static final Pattern THOUSANDS_ONLY = Pattern.compile("[+-]?[1-9]\\d{0,2}(?:\\.\\d{3})++");
-    /** Só dígitos: o BigDecimal aceitaria também "1e999999999". */
-    private static final Pattern PLAIN_NUMBER = Pattern.compile("[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)");
-    private static final int MAX_AMOUNT_LENGTH = 40;
+    /**
+     * Cabeçalhos da exportação de fatura de cartão, comparados inteiros. Só
+     * neles o sinal é o contrário do extrato: compra positiva, pagamento e
+     * estorno negativos. Quem decide é o cabeçalho, nunca os valores.
+     */
+    private static final Set<List<String>> CARD_HEADERS = Set.of(
+            List.of("date", "title", "amount"),
+            List.of("date", "category", "title", "amount"));
+
+    /**
+     * Vale para CSV e XLSX; os nomes vêm em minúsculas, na ordem do arquivo.
+     * Célula vazia nas pontas não conta: é o delimitador que sobra no fim da
+     * linha, ou a célula só formatada da planilha.
+     */
+    static boolean isCardStatement(List<String> names) {
+        int from = 0;
+        int to = names.size();
+        while (from < to && names.get(from).isBlank()) from++;
+        while (to > from && names.get(to - 1).isBlank()) to--;
+        return CARD_HEADERS.contains(names.subList(from, to));
+    }
 
     private final StatementImportProperties limits;
 
@@ -96,18 +115,27 @@ public class CsvParser implements StatementParserStrategy {
 
         List<ParsedTransaction> result = new ArrayList<>();
         String body = String.join("\n", lines.subList(header.lineIndex + 1, lines.size()));
-        CSVFormat format = CSVFormat.DEFAULT.builder()
-                .setDelimiter(header.delimiter)
-                .setIgnoreEmptyLines(true)
-                .setIgnoreSurroundingSpaces(true)
-                .build();
 
         // n-ésima ocorrência do mesmo (data, valor, descrição) dentro do arquivo:
         // torna o id posicional estável entre exportações de janelas diferentes
         Map<String, Integer> occurrences = new HashMap<>();
 
-        try (CSVParser parser = new CSVParser(new StringReader(body), format)) {
-            for (CSVRecord rec : parser) {
+        try (CSVParser parser = new CSVParser(new StringReader(body), format(header.delimiter))) {
+            Iterator<CSVRecord> records = parser.iterator();
+            while (true) {
+                // onde o próximo registro começa: é a linha da aspa solta, e não
+                // aquela em que o leitor desistiu de achar o par dela
+                int firstLine = header.lineIndex + 1 + (int) parser.getCurrentLineNumber();
+                while (firstLine < lines.size() && lines.get(firstLine).isEmpty()) firstLine++;
+                CSVRecord rec;
+                try {
+                    if (!records.hasNext()) break;
+                    rec = records.next();
+                } catch (UncheckedIOException e) {
+                    throw strayQuote(firstLine + 1);
+                }
+                int quote = swallowingQuote(rec, header, lines, firstLine);
+                if (quote >= 0) throw strayQuote(quote + 1);
                 ParsedTransaction tx = mapRow(rec, header, occurrences,
                         header.lineIndex + 1 + parser.getCurrentLineNumber());
                 if (tx != null) result.add(tx);
@@ -116,6 +144,59 @@ public class CsvParser implements StatementParserStrategy {
             throw new IllegalStateException("Falha ao ler CSV", e);
         }
         return result;
+    }
+
+    /**
+     * Uma aspa solta pode achar par numa linha de baixo, e os lançamentos entre
+     * as duas viram texto da descrição. Quebra de linha dentro de aspas é aceita;
+     * outra linha com data no lugar da data, não, nem quando cada linha do
+     * arquivo por onde a célula passa tem, sozinha, todas as colunas. Linha vazia
+     * não conta: ela não diz nada sobre as outras.
+     *
+     * @return a linha onde a aspa abre, contada do zero, ou -1
+     */
+    private int swallowingQuote(CSVRecord rec, HeaderInfo header, List<String> lines, int firstLine) {
+        int open = firstLine;
+        for (int column = 0; column < rec.size(); column++) {
+            String cell = rec.get(column);
+            int breaks = (int) cell.chars().filter(c -> c == '\n').count();
+            if (breaks == 0) continue;
+            if (hasDatedLine(cell, column, header) || lines.subList(open, open + breaks + 1).stream()
+                    .filter(line -> !line.isBlank())
+                    .allMatch(line -> line.chars().filter(c -> c == header.delimiter).count() >= header.columns - 1)) {
+                return open;
+            }
+            open += breaks;
+        }
+        return -1;
+    }
+
+    private boolean hasDatedLine(String cell, int column, HeaderInfo header) {
+        // a primeira linha da célula começa na coluna dela; as outras, na primeira do arquivo
+        int dateIdx = header.dateIdx - column;
+        for (String line : cell.lines().toList()) {
+            if (dateIdx >= 0) {
+                String[] cells = line.split(Pattern.quote(String.valueOf(header.delimiter)), dateIdx + 2);
+                // a data sozinha na linha é texto; com outra célula ao lado, é lançamento
+                if (cells.length > Math.max(dateIdx, 1) && parseDate(cells[dateIdx].trim()) != null) return true;
+            }
+            dateIdx = header.dateIdx;
+        }
+        return false;
+    }
+
+    private static IllegalArgumentException strayQuote(long lineNumber) {
+        return new IllegalArgumentException("Linha " + lineNumber + ": há aspas sem par. "
+                + "Nada foi importado; corrija as aspas e envie o arquivo de novo.");
+    }
+
+    /** O mesmo leitor para o cabeçalho e para as linhas. */
+    private static CSVFormat format(char delimiter) {
+        return CSVFormat.DEFAULT.builder()
+                .setDelimiter(delimiter)
+                .setIgnoreEmptyLines(true)
+                .setIgnoreSurroundingSpaces(true)
+                .build();
     }
 
     private ParsedTransaction mapRow(CSVRecord rec, HeaderInfo header, Map<String, Integer> occurrences,
@@ -129,8 +210,9 @@ public class CsvParser implements StatementParserStrategy {
             log.warn("Data CSV inválida '{}', ignorando linha", rawDate);
             return null;
         }
-        BigDecimal value = readAmount(rawAmount, lineNumber);
-        if (value == null) return null;
+        BigDecimal written = AmountReader.read(rawAmount, lineNumber);
+        if (written == null) return null;
+        BigDecimal value = header.card ? written.negate() : written;
 
         // Inter: Histórico ("Pix enviado") + Descrição ("Fulano") juntos formam a
         // mesma identidade que o app de notificação/OFX enxerga
@@ -145,7 +227,9 @@ public class CsvParser implements StatementParserStrategy {
         String description = desc.toString().trim();
 
         String bankId = header.idIdx >= 0 ? cell(rec, header.idIdx) : null;
-        String externalId = bankId != null ? bankId : positionalId(date, value, description, occurrences);
+        // O id usa o valor como está no arquivo: a fatura importada antes de o
+        // sinal ser lido certo é reconhecida, e o reenvio não a duplica
+        String externalId = bankId != null ? bankId : positionalId(date, written, description, occurrences);
 
         return ParsedTransaction.builder()
                 .externalId(externalId)
@@ -182,9 +266,10 @@ public class CsvParser implements StatementParserStrategy {
         return null;
     }
 
-    private HeaderInfo tryHeader(String line, int lineIndex, char delimiter) {
-        String[] cells = line.split(Pattern.quote(String.valueOf(delimiter)), -1);
-        if (cells.length < 2) return null;
+    /** @return nulo quando a linha não nomeia as colunas de data e de valor */
+    static HeaderInfo tryHeader(String line, int lineIndex, char delimiter) {
+        List<String> names = headerNames(line, delimiter);
+        if (names.size() < 2) return null;
 
         int dateIdx = -1;
         int amountIdx = -1;
@@ -192,8 +277,8 @@ public class CsvParser implements StatementParserStrategy {
         int historicoIdx = -1;
         int descricaoIdx = -1;
 
-        for (int i = 0; i < cells.length; i++) {
-            String name = normalizeHeader(cells[i]);
+        for (int i = 0; i < names.size(); i++) {
+            String name = names.get(i);
             if (name.isEmpty()) continue;
             if (dateIdx < 0 && (name.equals("data") || name.equals("date") || name.startsWith("data "))) {
                 dateIdx = i;
@@ -221,10 +306,63 @@ public class CsvParser implements StatementParserStrategy {
         if (historicoIdx >= 0) descIdxs.add(historicoIdx);
         if (descricaoIdx >= 0) descIdxs.add(descricaoIdx);
 
-        return new HeaderInfo(lineIndex, delimiter, dateIdx, amountIdx, idIdx, descIdxs);
+        // o delimitador que sobra no fim do cabeçalho não é coluna
+        int columns = names.size();
+        while (names.get(columns - 1).isEmpty()) columns--;
+
+        return new HeaderInfo(lineIndex, delimiter, columns, dateIdx, amountIdx, idIdx, descIdxs,
+                isCardStatement(names) && delimiter == ',');
     }
 
-    private String normalizeHeader(String raw) {
+    private static List<String> headerNames(String line, char delimiter) {
+        try (CSVParser parser = new CSVParser(new StringReader(line), format(delimiter))) {
+            return parser.stream().findFirst().stream()
+                    .flatMap(CSVRecord::stream)
+                    .map(CsvParser::normalizeHeader)
+                    .toList();
+        } catch (IOException | UncheckedIOException e) {
+            return looseHeaderNames(line, delimiter);
+        }
+    }
+
+    /**
+     * Aspas soltas numa coluna não escondem as outras: a célula com aspas
+     * fechadas é lida inteira, para o delimitador dentro dela não deslocar as
+     * colunas, e a de aspas soltas vai só até o delimitador. Toda célula termina
+     * no seu próprio delimitador, inclusive a vazia.
+     */
+    private static List<String> looseHeaderNames(String line, char delimiter) {
+        List<String> names = new ArrayList<>();
+        int start = 0;
+        while (true) {
+            int first = skipSpaces(line, start, delimiter);
+            int close = first < line.length() && line.charAt(first) == '"' ? closingQuote(line, first) : -1;
+            int end = close < 0 ? -1 : skipSpaces(line, close + 1, delimiter);
+            boolean quoted = end >= 0 && (end == line.length() || line.charAt(end) == delimiter);
+            if (!quoted) {
+                end = line.indexOf(delimiter, start);
+                if (end < 0) end = line.length();
+            }
+            names.add(normalizeHeader(quoted ? line.substring(first + 1, close) : line.substring(start, end)));
+            if (end == line.length()) return names;
+            start = end + 1;
+        }
+    }
+
+    private static int skipSpaces(String line, int from, char delimiter) {
+        int i = from;
+        while (i < line.length() && line.charAt(i) != delimiter && Character.isWhitespace(line.charAt(i))) i++;
+        return i;
+    }
+
+    /** Aspas dobradas dentro da célula são texto; -1 quando a célula não fecha. */
+    private static int closingQuote(String line, int open) {
+        int i = line.indexOf('"', open + 1);
+        while (i >= 0 && i + 1 < line.length() && line.charAt(i + 1) == '"') i = line.indexOf('"', i + 2);
+        return i;
+    }
+
+    private static String normalizeHeader(String raw) {
         String lower = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
         return ACCENTS.matcher(Normalizer.normalize(lower, Normalizer.Form.NFD)).replaceAll("");
     }
@@ -235,48 +373,6 @@ public class CsvParser implements StatementParserStrategy {
         if (idx < 0 || idx >= rec.size()) return null;
         String value = rec.get(idx);
         return value == null || value.isBlank() ? null : value.trim();
-    }
-
-    /**
-     * Lê um valor em texto como os bancos brasileiros escrevem, para CSV e
-     * XLSX. Valor preenchido e ilegível recusa o arquivo: pular a linha deixava
-     * o extrato incompleto sem ninguém saber.
-     *
-     * @return nulo só quando não há nada escrito, nem que seja espaço não-quebrável
-     */
-    static BigDecimal readAmount(String raw, long lineNumber) {
-        String text = raw.replace('\u00A0', ' ').strip();
-        if (text.isEmpty()) return null;
-        if (text.length() > MAX_AMOUNT_LENGTH) throw unreadableAmount(text, lineNumber);
-        String number = normalizeNumber(text);
-        if (!PLAIN_NUMBER.matcher(number).matches()) throw unreadableAmount(text, lineNumber);
-        return new BigDecimal(number);
-    }
-
-    static IllegalArgumentException unreadableAmount(String raw, long lineNumber) {
-        String shown = raw.length() > MAX_AMOUNT_LENGTH ? raw.substring(0, MAX_AMOUNT_LENGTH) + "..." : raw;
-        return new IllegalArgumentException("Linha " + lineNumber + ": não foi possível ler o valor \""
-                + shown + "\". Nada foi importado; corrija o valor e envie o arquivo de novo.");
-    }
-
-    private static String normalizeNumber(String raw) {
-        // `\s` NÃO casa com espaço não-quebrável, e é justamente ele que o
-        // Flash põe entre "R$" e o número ("-R$ 609,79"): o valor chegava
-        // ao BigDecimal com o U+00A0 no meio, estourava, e o extrato inteiro
-        // era descartado linha a linha como "valor ilegível". `\h` cobre os
-        // dois — é a mesma armadilha que já mordeu o resumo do relatório.
-        String value = raw.replace("R$", "").replaceAll("[\\s\\h]+", "").trim();
-        if (THOUSANDS_ONLY.matcher(value).matches()) return value.replace(".", "");
-        int lastComma = value.lastIndexOf(',');
-        int lastDot = value.lastIndexOf('.');
-        if (lastComma > lastDot) {
-            // Vírgula como decimal (PT-BR)
-            value = value.replace(".", "").replace(",", ".");
-        } else if (lastDot > lastComma) {
-            // Ponto como decimal (EN)
-            value = value.replace(",", "");
-        }
-        return value;
     }
 
     private OffsetDateTime parseDate(String raw) {
@@ -315,7 +411,7 @@ public class CsvParser implements StatementParserStrategy {
         }
     }
 
-    private record HeaderInfo(int lineIndex, char delimiter, int dateIdx, int amountIdx,
-                              int idIdx, List<Integer> descIdxs) {
+    record HeaderInfo(int lineIndex, char delimiter, int columns, int dateIdx, int amountIdx,
+                      int idIdx, List<Integer> descIdxs, boolean card) {
     }
 }
