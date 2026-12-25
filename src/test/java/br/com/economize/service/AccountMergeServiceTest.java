@@ -5,8 +5,12 @@ import br.com.economize.model.ConnectorAccount;
 import br.com.economize.model.InvoiceReserve;
 import br.com.economize.model.User;
 import br.com.economize.repository.BankTransactionRepository;
+import br.com.economize.repository.CardBillRepository;
 import br.com.economize.repository.ConnectorAccountRepository;
+import br.com.economize.repository.FamilyMemberRepository;
+import br.com.economize.repository.InvestmentPositionRepository;
 import br.com.economize.repository.InvoiceReserveRepository;
+import br.com.economize.repository.PurchasePreferenceRepository;
 import br.com.economize.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -55,6 +59,14 @@ class AccountMergeServiceTest {
     private BankTransactionRepository transactionRepository;
     @Mock
     private InvoiceReserveRepository reserveRepository;
+    @Mock
+    private PurchasePreferenceRepository preferenceRepository;
+    @Mock
+    private InvestmentPositionRepository positionRepository;
+    @Mock
+    private CardBillRepository billRepository;
+    @Mock
+    private FamilyMemberRepository familyMemberRepository;
     @Mock
     private UserRepository userRepository;
 

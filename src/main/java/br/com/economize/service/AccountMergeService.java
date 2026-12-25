@@ -6,8 +6,12 @@ import br.com.economize.model.ConnectorAccount;
 import br.com.economize.model.InvoiceReserve;
 import br.com.economize.model.User;
 import br.com.economize.repository.BankTransactionRepository;
+import br.com.economize.repository.CardBillRepository;
 import br.com.economize.repository.ConnectorAccountRepository;
+import br.com.economize.repository.FamilyMemberRepository;
+import br.com.economize.repository.InvestmentPositionRepository;
 import br.com.economize.repository.InvoiceReserveRepository;
+import br.com.economize.repository.PurchasePreferenceRepository;
 import br.com.economize.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -18,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -66,6 +71,10 @@ public class AccountMergeService {
     private final ConnectorAccountRepository accountRepository;
     private final BankTransactionRepository transactionRepository;
     private final InvoiceReserveRepository reserveRepository;
+    private final PurchasePreferenceRepository preferenceRepository;
+    private final InvestmentPositionRepository positionRepository;
+    private final CardBillRepository billRepository;
+    private final FamilyMemberRepository familyMemberRepository;
     private final UserRepository userRepository;
 
     /**
@@ -117,7 +126,10 @@ public class AccountMergeService {
      * `invoice_reserves.card_account_id` é {@code ON DELETE CASCADE}. Apagar a
      * origem antes de mover transformaria os lançamentos em lançamentos sem
      * origem e <b>apagaria as reservas de fatura</b> — perda silenciosa de
-     * dado que o usuário digitou. Move primeiro, apaga depois.
+     * dado que o usuário digitou. Move primeiro, apaga depois. O mesmo vale
+     * para todo outro vínculo com a conta: preferência de compra, lugar da
+     * reserva, investimento, limite compartilhado, fatura do banco e
+     * compartilhamento com a casa.
      *
      * <p><b>O que NÃO é aceito</b>, e cada recusa evita um estrago diferente:
      * juntar uma conta com ela mesma (não faz nada e some com a origem);
@@ -150,6 +162,15 @@ public class AccountMergeService {
 
         int movidos = transactionRepository.moveAccount(user.getId(), sourceId, targetId);
 
+        preferenceRepository.moveCard(user.getId(), sourceId, targetId);
+        positionRepository.moveAccount(user.getId(), sourceId, targetId);
+        billRepository.moveMissingBills(user.getId(), sourceId, targetId);
+        moveSharedLimit(user.getId(), origem, destino);
+        moveFamilySharing(user.getId(), sourceId, targetId);
+        // Antes de ler as reservas: a entidade lida com o lugar antigo o
+        // gravaria de volta por cima deste update
+        reserveRepository.moveHeldInAccount(user.getId(), sourceId, targetId);
+
         // As reservas de fatura são dado DIGITADO pelo usuário e a FK as apaga
         // em cascata. Quando as duas origens têm reserva para o mesmo ciclo, a
         // do destino fica: ela é a da conta que sobrevive
@@ -173,6 +194,46 @@ public class AccountMergeService {
         log.info("Origens fundidas: {} lançamentos e {} reserva(s) de '{}' para '{}', user={}",
                 movidos, reservasMovidas, origem.getName(), destino.getName(), user.getId());
         return movidos;
+    }
+
+    /**
+     * Quem dividia o limite da origem passa a dividir o da conta que fica.
+     *
+     * <p>Os ponteiros têm um degrau só (ver {@code declareCreditLimit}): se o
+     * destino já usa o limite de um terceiro, eles vão direto a esse terceiro.
+     * Se o limite que o destino usa é o da própria origem, o destino vira o dono
+     * dele. O valor declarado na origem só preenche o que está vazio.
+     */
+    private void moveSharedLimit(UUID userId, ConnectorAccount origem, ConnectorAccount destino) {
+        UUID donoDoLimite = destino.getCreditLimitSharedWith();
+        if (donoDoLimite != null && leadsTo(userId, donoDoLimite, origem.getId())) {
+            destino.setCreditLimitSharedWith(null);
+            donoDoLimite = null;
+        }
+        if (donoDoLimite == null) {
+            donoDoLimite = destino.getId();
+            if (destino.getCreditLimit() == null) destino.setCreditLimit(origem.getCreditLimit());
+        }
+        accountRepository.moveSharedLimit(userId, origem.getId(), donoDoLimite);
+    }
+
+    /** Se {@code accountId} é a origem, ou uma conta que divide o limite dela. */
+    private boolean leadsTo(UUID userId, UUID accountId, UUID sourceId) {
+        return accountId.equals(sourceId) || accountRepository.findByIdAndUserId(accountId, userId)
+                .map(conta -> sourceId.equals(conta.getCreditLimitSharedWith()))
+                .orElse(false);
+    }
+
+    /**
+     * Troca a origem pelo destino na lista de contas que a casa vê — só quando
+     * a origem ESTAVA na lista. Fora dela, nada muda: lista vazia já quer dizer
+     * "todas" (V19), e a origem que a pessoa não mostrava não abre o destino.
+     */
+    private void moveFamilySharing(UUID userId, UUID sourceId, UUID targetId) {
+        familyMemberRepository.findByUserId(userId).ifPresent(membro -> {
+            Set<UUID> compartilhadas = membro.getSharedAccountIds();
+            if (compartilhadas.remove(sourceId)) compartilhadas.add(targetId);
+        });
     }
 
     /**
