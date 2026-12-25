@@ -5,6 +5,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTestClient;
 import org.springframework.test.web.reactive.server.WebTestClient;
 
 /**
@@ -17,6 +18,7 @@ import org.springframework.test.web.reactive.server.WebTestClient;
  * {@link OpenApiDocumentationTest} de propósito: o Spring reaproveita o
  * contexto já montado em vez de subir outro.
  */
+@AutoConfigureWebTestClient
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @DisplayName("Versão do app no contexto inteiro")
 class AppVersionEndpointTest {

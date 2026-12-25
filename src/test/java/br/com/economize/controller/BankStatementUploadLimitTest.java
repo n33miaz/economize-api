@@ -10,8 +10,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
-import org.springframework.boot.autoconfigure.web.reactive.ReactiveMultipartAutoConfiguration;
-import org.springframework.boot.test.autoconfigure.web.reactive.WebFluxTest;
+import org.springframework.boot.webflux.autoconfigure.ReactiveMultipartAutoConfiguration;
+import org.springframework.boot.webflux.test.autoconfigure.WebFluxTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.HttpHeaders;
@@ -68,7 +68,7 @@ class BankStatementUploadLimitTest {
     @DisplayName("Arquivo acima do teto responde 413 em pt-BR, sem chamar o serviço")
     void acimaDoTetoE413() {
         enviar(8 * 1024)
-                .expectStatus().isEqualTo(HttpStatus.PAYLOAD_TOO_LARGE)
+                .expectStatus().isEqualTo(HttpStatus.CONTENT_TOO_LARGE)
                 .expectBody()
                 .jsonPath("$.title").isEqualTo("Arquivo Muito Grande")
                 .jsonPath("$.detail").value(detail -> org.assertj.core.api.Assertions

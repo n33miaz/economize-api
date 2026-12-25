@@ -5,6 +5,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTestClient;
 import org.springframework.http.HttpHeaders;
 import org.springframework.test.web.reactive.server.WebTestClient;
 
@@ -26,6 +27,7 @@ import org.springframework.test.web.reactive.server.WebTestClient;
  * coisas: que o endereço remoto veio mesmo reescrito (senão o teste não prova
  * nada) e que o IP escolhido é o do cliente.
  */
+@AutoConfigureWebTestClient
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "server.forward-headers-strategy=native")
 @DisplayName("IP do cliente com cabeçalhos encaminhados em modo nativo")

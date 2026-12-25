@@ -10,6 +10,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTestClient;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
@@ -38,6 +39,7 @@ import static org.mockito.Mockito.when;
  * <p>A outra janela, a do registro no meio da transação que apaga, depende da
  * trava de linha do Postgres e está no {@code AccountErasePostgresIT}.
  */
+@AutoConfigureWebTestClient
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "economize.pluggy.enabled=true",
         "economize.pluggy.item-ids=" + PluggyDeletedOwnerTest.ENV_ITEM,

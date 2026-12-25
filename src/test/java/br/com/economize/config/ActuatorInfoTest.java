@@ -4,6 +4,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTestClient;
 import org.springframework.test.web.reactive.server.WebTestClient;
 
 /**
@@ -24,6 +25,7 @@ import org.springframework.test.web.reactive.server.WebTestClient;
 // /health e a rota responde 404. O que este teste prova é o contribuidor de
 // build entregando a identidade certa — a lista de endpoints expostos é
 // configuração de produção e nenhum teste com properties próprias a alcança
+@AutoConfigureWebTestClient
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
