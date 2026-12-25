@@ -3038,6 +3038,18 @@
         ],
         "type": "object"
       },
+      "MfaPasswordRequest": {
+        "properties": {
+          "password": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "password"
+        ],
+        "type": "object"
+      },
       "MfaRecoveryCodesResponse": {
         "properties": {
           "codes": {
@@ -9368,8 +9380,18 @@
     },
     "/api/v1/mfa/recovery-codes": {
       "post": {
-        "description": "Descarta o lote anterior por inteiro. Use quando os códigos acabarem ou vazarem.",
+        "description": "Descarta o lote anterior por inteiro. Use quando os códigos acabarem ou vazarem. Exige a senha atual: ausente ou errada responde 400, e o lote anterior continua valendo.",
         "operationId": "rotateRecoveryCodes",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MfaPasswordRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -9390,8 +9412,18 @@
     },
     "/api/v1/mfa/setup": {
       "post": {
-        "description": "Gera um segredo novo e devolve o QR (otpauthUri) e o segredo em texto. É a ÚNICA resposta da API que carrega o segredo. Repetir a chamada antes de confirmar troca o segredo; com o fator já ativo responde 400.",
+        "description": "Gera um segredo novo e devolve o QR (otpauthUri) e o segredo em texto. É a ÚNICA resposta da API que carrega o segredo. Repetir a chamada antes de confirmar troca o segredo; com o fator já ativo responde 400. Exige a senha atual: ausente ou errada responde 400. O cadastro vale por alguns minutos (10 por padrão); depois disso, comece de novo.",
         "operationId": "setup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MfaPasswordRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {

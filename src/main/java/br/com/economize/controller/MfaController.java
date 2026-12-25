@@ -2,6 +2,7 @@ package br.com.economize.controller;
 
 import br.com.economize.dto.auth.MfaActivateRequest;
 import br.com.economize.dto.auth.MfaDisableRequest;
+import br.com.economize.dto.auth.MfaPasswordRequest;
 import br.com.economize.dto.auth.MfaRecoveryCodesResponse;
 import br.com.economize.dto.auth.MfaSetupResponse;
 import br.com.economize.dto.auth.MfaStatusResponse;
@@ -47,10 +48,14 @@ public class MfaController {
     @Operation(summary = "Começar o cadastro",
             description = "Gera um segredo novo e devolve o QR (otpauthUri) e o segredo em texto. É a ÚNICA "
                     + "resposta da API que carrega o segredo. Repetir a chamada antes de confirmar troca o "
-                    + "segredo; com o fator já ativo responde 400.")
+                    + "segredo; com o fator já ativo responde 400. Exige a senha atual: ausente ou errada responde "
+                    + "400. O cadastro vale por alguns minutos (10 por padrão); depois disso, comece de novo.")
     @PostMapping("/setup")
-    public Mono<MfaSetupResponse> setup(@AuthenticationPrincipal String email) {
-        return Mono.fromCallable(() -> mfaService.startSetup(email))
+    public Mono<MfaSetupResponse> setup(
+            @AuthenticationPrincipal String email,
+            @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true)
+            @RequestBody(required = false) MfaPasswordRequest request) {
+        return Mono.fromCallable(() -> mfaService.startSetup(email, passwordOf(request)))
                 .subscribeOn(Schedulers.boundedElastic());
     }
 
@@ -65,10 +70,14 @@ public class MfaController {
     }
 
     @Operation(summary = "Gerar novos códigos de recuperação",
-            description = "Descarta o lote anterior por inteiro. Use quando os códigos acabarem ou vazarem.")
+            description = "Descarta o lote anterior por inteiro. Use quando os códigos acabarem ou vazarem. "
+                    + "Exige a senha atual: ausente ou errada responde 400, e o lote anterior continua valendo.")
     @PostMapping("/recovery-codes")
-    public Mono<MfaRecoveryCodesResponse> rotateRecoveryCodes(@AuthenticationPrincipal String email) {
-        return Mono.fromCallable(() -> mfaService.rotateRecoveryCodes(email))
+    public Mono<MfaRecoveryCodesResponse> rotateRecoveryCodes(
+            @AuthenticationPrincipal String email,
+            @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true)
+            @RequestBody(required = false) MfaPasswordRequest request) {
+        return Mono.fromCallable(() -> mfaService.rotateRecoveryCodes(email, passwordOf(request)))
                 .subscribeOn(Schedulers.boundedElastic());
     }
 
@@ -112,5 +121,14 @@ public class MfaController {
         return Mono.<Void>fromRunnable(() -> mfaService.disable(email, request.password()))
                 .subscribeOn(Schedulers.boundedElastic())
                 .then();
+    }
+
+    /**
+     * O corpo é obrigatório no contrato e opcional aqui: app antigo não manda
+     * nenhum, e a recusa do serviço explica o que falta. A do framework diria só
+     * "corpo malformado".
+     */
+    private static String passwordOf(MfaPasswordRequest request) {
+        return request == null ? null : request.password();
     }
 }
