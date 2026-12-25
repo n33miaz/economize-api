@@ -256,16 +256,27 @@ public interface BankTransactionRepository extends JpaRepository<BankTransaction
         UUID getCategoryId();
 
         UUID getAccountId();
+
+        /** O valor que entra nas somas: o mesmo de {@link BankTransaction#getNetAmount()}. */
+        BigDecimal getNetAmount();
     }
 
-    /** O extrato da janela sem as pernas internas, só com as colunas de {@link StatementLine}. */
+    /**
+     * O extrato da janela só com as linhas que contam nas somas
+     * ({@code countsInTotals()}) e só com as colunas de {@link StatementLine}.
+     */
     @Query("""
             select t.id as id, t.date as date, t.type as type, t.amount as amount,
                    t.description as description, t.displayAlias as displayAlias,
-                   t.category as category, t.categoryId as categoryId, t.accountId as accountId
+                   t.category as category, t.categoryId as categoryId, t.accountId as accountId,
+                   case when t.amount < 0 and t.amount + t.refundedAmount > 0 then 0
+                        when t.amount > 0 and t.amount + t.refundedAmount < 0 then 0
+                        else t.amount + t.refundedAmount end as netAmount
             from BankTransaction t
             where t.user.id = :userId and t.date >= :start and t.date < :end
               and t.internalTransfer = false
+              and t.refunded = false
+              and t.ignored = false
             order by t.date desc, t.id asc
             """)
     List<StatementLine> findStatementLines(@Param("userId") UUID userId,

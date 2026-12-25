@@ -107,17 +107,7 @@ public class InvestmentMovementService {
      * aplicação do dia 1º entrar e sair da janela conforme o dia da consulta.
      */
     public InvestmentResponses.Movements movements(User user, Integer months) {
-        int window = months != null ? months : defaultMonths;
-        if (window < 1 || window > MAX_MONTHS) {
-            throw new IllegalArgumentException(String.format(
-                    "Janela inválida: months deve estar entre 1 e %d (recebido: %d)", MAX_MONTHS, window));
-        }
-        LocalDate to = LocalDate.now(clock);
-        LocalDate from = to.withDayOfMonth(1).minusMonths(window - 1L);
-        OffsetDateTime start = from.atStartOfDay().atOffset(ZoneOffset.UTC);
-        OffsetDateTime end = to.plusDays(1).atStartOfDay().atOffset(ZoneOffset.UTC);
-
-        Set<UUID> investmentCategories = investmentCategoryIds(user.getId());
+        Window window = window(months);
         Map<UUID, ConnectorAccount> accounts = accountRepository
                 .findAllByUserIdOrderByNameAsc(user.getId()).stream()
                 .collect(Collectors.toMap(ConnectorAccount::getId, Function.identity(), (a, b) -> a));
@@ -128,15 +118,11 @@ public class InvestmentMovementService {
         BigDecimal yield = BigDecimal.ZERO;
         BigDecimal other = BigDecimal.ZERO;
 
-        // perna de pagamento de fatura não é investimento, seja qual for o texto:
-        // a consulta já a deixa de fora
-        for (BankTransactionRepository.StatementLine tx
-                : transactionRepository.findStatementLines(user.getId(), start, end)) {
-            String normalized = DescriptionNormalizer.normalize(tx.getDescription());
-            if (!isInvestment(tx, normalized, investmentCategories)) continue;
-
-            String kind = classify(tx.getAmount(), tx.getType(), normalized);
-            BigDecimal magnitude = tx.getAmount().abs();
+        for (InvestmentLine line : investmentLines(user, window)) {
+            BankTransactionRepository.StatementLine tx = line.tx();
+            String kind = classify(tx.getAmount(), tx.getType(), line.normalized());
+            // O estorno parcial já saiu da consulta como crédito: aqui ele abate a linha
+            BigDecimal magnitude = tx.getNetAmount().abs();
             switch (kind) {
                 case KIND_APPLY -> applied = applied.add(magnitude);
                 case KIND_REDEEM -> redeemed = redeemed.add(magnitude);
@@ -156,18 +142,49 @@ public class InvestmentMovementService {
         }
 
         return new InvestmentResponses.Movements(
-                window, from, to, rows,
+                window.months(), window.from(), window.to(), rows,
                 new InvestmentResponses.MovementTotals(applied, redeemed, yield, other),
                 applied.subtract(redeemed));
     }
 
     /**
      * Só as descrições normalizadas dos movimentos da janela — o que o perfil
-     * precisa para derivar interesses sem carregar o resto.
+     * precisa para derivar interesses sem carregar o resto. É o texto do banco:
+     * o apelido é da tela e não alimenta motor nenhum.
      */
     public List<String> normalizedDescriptions(User user, int months) {
-        return movements(user, months).movements().stream()
-                .map(row -> DescriptionNormalizer.normalize(row.description()))
+        return investmentLines(user, window(months)).stream().map(InvestmentLine::normalized).toList();
+    }
+
+    private record Window(int months, LocalDate from, LocalDate to) {
+    }
+
+    /** Uma linha do extrato eleita como investimento e o texto do banco normalizado. */
+    private record InvestmentLine(BankTransactionRepository.StatementLine tx, String normalized) {
+    }
+
+    private Window window(Integer months) {
+        int window = months != null ? months : defaultMonths;
+        if (window < 1 || window > MAX_MONTHS) {
+            throw new IllegalArgumentException(String.format(
+                    "Janela inválida: months deve estar entre 1 e %d (recebido: %d)", MAX_MONTHS, window));
+        }
+        LocalDate to = LocalDate.now(clock);
+        return new Window(window, to.withDayOfMonth(1).minusMonths(window - 1L), to);
+    }
+
+    /**
+     * As linhas da janela que são investimento. Perna de pagamento de fatura não
+     * é, seja qual for o texto: a consulta já a deixa de fora, junto da cópia
+     * descartada e do par de estorno.
+     */
+    private List<InvestmentLine> investmentLines(User user, Window window) {
+        OffsetDateTime start = window.from().atStartOfDay().atOffset(ZoneOffset.UTC);
+        OffsetDateTime end = window.to().plusDays(1).atStartOfDay().atOffset(ZoneOffset.UTC);
+        Set<UUID> investmentCategories = investmentCategoryIds(user.getId());
+        return transactionRepository.findStatementLines(user.getId(), start, end).stream()
+                .map(tx -> new InvestmentLine(tx, DescriptionNormalizer.normalize(tx.getDescription())))
+                .filter(line -> isInvestment(line.tx(), line.normalized(), investmentCategories))
                 .toList();
     }
 
