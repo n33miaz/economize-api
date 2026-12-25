@@ -46,4 +46,16 @@ public interface ConnectorAccountRepository extends JpaRepository<ConnectorAccou
     @Query("update ConnectorAccount a set a.pluggyItemId = null "
             + "where a.user.id = :userId and a.pluggyItemId = :pluggyItemId")
     int detachFromItem(@Param("userId") UUID userId, @Param("pluggyItemId") UUID pluggyItemId);
+
+    /**
+     * Quem dividia o limite de {@code sourceId} passa a dividir o de
+     * {@code targetId}, na fusão de contas.
+     */
+    @Modifying
+    @Transactional
+    @Query("update ConnectorAccount a set a.creditLimitSharedWith = :targetId "
+            + "where a.user.id = :userId and a.creditLimitSharedWith = :sourceId")
+    int moveSharedLimit(@Param("userId") UUID userId,
+                        @Param("sourceId") UUID sourceId,
+                        @Param("targetId") UUID targetId);
 }

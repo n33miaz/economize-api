@@ -2,9 +2,11 @@ package br.com.economize.repository;
 
 import br.com.economize.model.InvestmentPosition;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Optional;
@@ -28,4 +30,16 @@ public interface InvestmentPositionRepository extends JpaRepository<InvestmentPo
             UUID userId, InvestmentPosition.Source source, String providerPositionId);
 
     long countByUserIdAndSource(UUID userId, InvestmentPosition.Source source);
+
+    /**
+     * Leva as posições para a conta que fica na fusão. A FK é
+     * {@code ON DELETE SET NULL}: apagar a origem antes soltaria o vínculo.
+     */
+    @Modifying
+    @Transactional
+    @Query("update InvestmentPosition p set p.accountId = :targetId "
+            + "where p.user.id = :userId and p.accountId = :sourceId")
+    int moveAccount(@Param("userId") UUID userId,
+                    @Param("sourceId") UUID sourceId,
+                    @Param("targetId") UUID targetId);
 }
