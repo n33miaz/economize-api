@@ -147,6 +147,8 @@ public class AccountMergeService {
         if (sourceId.equals(targetId)) {
             throw new IllegalArgumentException("Uma conta não se junta a ela mesma");
         }
+        // Antes de ler as contas: a declaração de limite pega a mesma trava
+        accountRepository.lockOwner(user.getId());
         ConnectorAccount origem = requireOwned(sourceId, user.getId());
         ConnectorAccount destino = requireOwned(targetId, user.getId());
 

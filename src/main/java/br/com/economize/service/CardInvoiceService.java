@@ -106,7 +106,7 @@ public class CardInvoiceService {
         // é por esse mês que o ciclo deduzido e a fatura real se encontram.
         // Uma consulta só, pelo mesmo motivo das reservas.
         Map<String, CardInvoicesResponse.ProviderBill> doBanco = new java.util.HashMap<>();
-        cardBillRepository.findByAccountIdOrderByClosingDateDesc(account.getId()).forEach(b -> {
+        cardBillRepository.findNewestFirstByAccountId(account.getId()).forEach(b -> {
             if (b.getClosingDate() == null) return;
             // Mais de uma fatura fechando no mesmo mês é caso de reemissão: a
             // ordem da consulta é decrescente, então a PRIMEIRA é a mais nova

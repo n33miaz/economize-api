@@ -10,6 +10,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
@@ -238,11 +239,17 @@ public class ConnectorAccountService {
      *   <li><b>Nem quando outros já apontam para esta conta.</b> É a mesma
      *       corrente, montada pela outra ponta.</li>
      * </ul>
+     *
+     * <p>As duas últimas dependem de outras contas. Por isso a leitura e a
+     * gravação são uma transação só, com a trava que a fusão também pega: sem
+     * ela, dois pedidos simultâneos passariam os dois e montariam a corrente.
      */
+    @Transactional
     public ConnectorAccount declareCreditLimit(String email, UUID accountId,
                                                BigDecimal limit, UUID sharedWithId) {
         User user = userRepository.findByEmail(email)
                 .orElseThrow(() -> new ResourceNotFoundException("Usuário não encontrado"));
+        accountRepository.lockOwner(user.getId());
         ConnectorAccount account = requireOwned(accountId, user.getId());
 
         if (account.getType() != ConnectorAccount.AccountType.CREDIT_CARD) {
