@@ -7,7 +7,6 @@ import br.com.economize.model.ConnectorAccount;
 import br.com.economize.model.IncomeSource;
 import br.com.economize.model.PurchasePreference;
 import br.com.economize.model.RecurringSeries;
-import br.com.economize.model.RecurringSeriesLink;
 import br.com.economize.model.User;
 import br.com.economize.repository.BankTransactionRepository;
 import br.com.economize.repository.CategoryRepository;
@@ -35,7 +34,10 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -78,6 +80,8 @@ class IncomePatternServiceTest {
     private UserRepository userRepository;
 
     private IncomePatternService service;
+    /** O que o extrato vinculou a cada série; a consulta devolve só as séries pedidas. */
+    private final Map<UUID, List<BankTransaction>> linkedBySeries = new HashMap<>();
 
     @BeforeEach
     void setUp() {
@@ -90,9 +94,14 @@ class IncomePatternServiceTest {
         when(purchasePreferenceRepository.findById(USER_ID)).thenReturn(Optional.empty());
         when(categoryRepository.findBySystemKeyAndUserIsNull(any())).thenReturn(Optional.empty());
         when(bankTransactionRepository
-                .findAllByUserIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(eq(USER_ID), any(), any()))
+                .findCountedExpensesFrom(eq(USER_ID), any(), any(), any()))
                 .thenReturn(List.of());
         when(recurringSeriesRepository.findAllByUserId(USER_ID)).thenReturn(List.of());
+        when(linkRepository.findLinkedTransactions(eq(USER_ID), anyCollection())).thenAnswer(inv -> {
+            Collection<UUID> pedidas = inv.getArgument(1);
+            return pedidas.stream().flatMap(id -> linkedBySeries.getOrDefault(id, List.of()).stream()
+                    .map(tx -> new Linked(id, tx))).toList();
+        });
     }
 
     @Test
@@ -107,8 +116,7 @@ class IncomePatternServiceTest {
         UUID tx2 = UUID.randomUUID(); // recarga extra, mesmo mês do tx3
         UUID tx3 = UUID.randomUUID();
         UUID tx4 = UUID.randomUUID();
-        givenSeriesLinks(seriesId, tx1, tx2, tx3, tx4);
-        when(bankTransactionRepository.findAllByUserIdAndIdIn(eq(USER_ID), anyCollection())).thenReturn(List.of(
+        givenLinked(seriesId, List.of(
                 credit(tx1, LocalDate.of(2026, 6, 25), "770.00", false),
                 credit(tx2, LocalDate.of(2026, 7, 7), "24.00", false),
                 credit(tx3, LocalDate.of(2026, 7, 29), "735.00", false),
@@ -138,16 +146,13 @@ class IncomePatternServiceTest {
 
         // meses (mês, posição do dia útil): median = 5, min = 4, max = 6
         int[][] months = {{3, 4}, {4, 5}, {5, 5}, {6, 6}, {7, 5}, {8, 4}, {9, 6}};
-        List<UUID> ids = new ArrayList<>();
         List<BankTransaction> transactions = new ArrayList<>();
         for (int[] m : months) {
             UUID id = UUID.randomUUID();
             LocalDate date = BrazilianBusinessDays.nthBusinessDay(YearMonth.of(2026, m[0]), m[1]);
-            ids.add(id);
             transactions.add(credit(id, date, "4400.00", false));
         }
-        givenSeriesLinks(seriesId, ids.toArray(new UUID[0]));
-        when(bankTransactionRepository.findAllByUserIdAndIdIn(eq(USER_ID), anyCollection())).thenReturn(transactions);
+        givenLinked(seriesId, transactions);
 
         IncomePatternResponse response = service.analyze(EMAIL, HOJE);
 
@@ -178,27 +183,19 @@ class IncomePatternServiceTest {
         List<LocalDate> vrDates = salaryDates.stream()
                 .map(d -> BrazilianBusinessDays.plusBusinessDays(d, -5)).toList();
 
-        List<UUID> salaryTxIds = new ArrayList<>();
         List<BankTransaction> salaryTxs = new ArrayList<>();
         for (LocalDate d : salaryDates) {
             UUID id = UUID.randomUUID();
-            salaryTxIds.add(id);
             salaryTxs.add(credit(id, d, "4400.00", false));
         }
-        List<UUID> vrTxIds = new ArrayList<>();
         List<BankTransaction> vrTxs = new ArrayList<>();
         for (LocalDate d : vrDates) {
             UUID id = UUID.randomUUID();
-            vrTxIds.add(id);
             vrTxs.add(credit(id, d, "735.00", false));
         }
 
-        when(linkRepository.findAllBySeriesIdIn(List.of(salarySeriesId)))
-                .thenReturn(linksFor(salarySeriesId, salaryTxIds.toArray(new UUID[0])));
-        when(linkRepository.findAllBySeriesIdIn(List.of(vrSeriesId)))
-                .thenReturn(linksFor(vrSeriesId, vrTxIds.toArray(new UUID[0])));
-        when(bankTransactionRepository.findAllByUserIdAndIdIn(eq(USER_ID), eq(salaryTxIds))).thenReturn(salaryTxs);
-        when(bankTransactionRepository.findAllByUserIdAndIdIn(eq(USER_ID), eq(vrTxIds))).thenReturn(vrTxs);
+        givenLinked(salarySeriesId, salaryTxs);
+        givenLinked(vrSeriesId, vrTxs);
 
         IncomePatternResponse response = service.analyze(EMAIL, HOJE);
 
@@ -241,8 +238,7 @@ class IncomePatternServiceTest {
 
         UUID tx1 = UUID.randomUUID();
         UUID tx2 = UUID.randomUUID();
-        givenSeriesLinks(seriesId, tx1, tx2);
-        when(bankTransactionRepository.findAllByUserIdAndIdIn(eq(USER_ID), anyCollection())).thenReturn(List.of(
+        givenLinked(seriesId, List.of(
                 credit(tx1, LocalDate.of(2026, 7, 29), "735.00", false),
                 credit(tx2, LocalDate.of(2026, 8, 28), "735.00", false)));
 
@@ -267,8 +263,7 @@ class IncomePatternServiceTest {
         UUID tx1 = UUID.randomUUID();
         UUID tx2 = UUID.randomUUID();
         UUID tx3 = UUID.randomUUID();
-        givenSeriesLinks(seriesId, tx1, tx2, tx3);
-        when(bankTransactionRepository.findAllByUserIdAndIdIn(eq(USER_ID), anyCollection())).thenReturn(List.of(
+        givenLinked(seriesId, List.of(
                 credit(tx1, LocalDate.of(2026, 7, 3), "4400.00", false),
                 credit(tx2, LocalDate.of(2026, 8, 4), "4400.00", false),
                 credit(tx3, LocalDate.of(2026, 9, 3), "4400.00", false)));
@@ -295,8 +290,7 @@ class IncomePatternServiceTest {
         UUID tx1b = UUID.randomUUID(); // mesmo dia do tx1a: PIX no Inter e depósito no CSV da Flash
         UUID tx2 = UUID.randomUUID();
         UUID tx3 = UUID.randomUUID();
-        givenSeriesLinks(seriesId, tx1a, tx1b, tx2, tx3);
-        when(bankTransactionRepository.findAllByUserIdAndIdIn(eq(USER_ID), anyCollection())).thenReturn(List.of(
+        givenLinked(seriesId, List.of(
                 credit(tx1a, LocalDate.of(2026, 6, 25), "770.00", false),
                 credit(tx1b, LocalDate.of(2026, 6, 25), "770.00", false),
                 credit(tx2, LocalDate.of(2026, 7, 29), "735.00", false),
@@ -318,8 +312,7 @@ class IncomePatternServiceTest {
         UUID tx1 = UUID.randomUUID();
         UUID tx2 = UUID.randomUUID();
         UUID txIgnored = UUID.randomUUID();
-        givenSeriesLinks(seriesId, tx1, tx2, txIgnored);
-        when(bankTransactionRepository.findAllByUserIdAndIdIn(eq(USER_ID), anyCollection())).thenReturn(List.of(
+        givenLinked(seriesId, List.of(
                 credit(tx1, LocalDate.of(2026, 7, 29), "735.00", false),
                 credit(tx2, LocalDate.of(2026, 8, 28), "735.00", false),
                 credit(txIgnored, LocalDate.of(2026, 9, 10), "735.00", true)));
@@ -442,18 +435,14 @@ class IncomePatternServiceTest {
         porCategoria.setCategoryId(childId);
         BankTransaction porPalavraChave = grocery(LocalDate.of(2026, 9, 12), "150.00");
         porPalavraChave.setNormalizedDescription("supermercado bom preco");
-        BankTransaction abaixoDoPiso = grocery(LocalDate.of(2026, 9, 19), "10.00");
-        abaixoDoPiso.setCategoryId(childId);
-        BankTransaction ignorada = grocery(LocalDate.of(2026, 9, 20), "200.00");
-        ignorada.setCategoryId(childId);
-        ignorada.setIgnored(true);
-        BankTransaction transferenciaInterna = grocery(LocalDate.of(2026, 9, 21), "400.00");
-        transferenciaInterna.setCategoryId(childId);
-        transferenciaInterna.setInternalTransfer(true);
+        // Piso, linha ignorada e perna interna ficam no banco: ver
+        // BankTransactionRepositoryTest. Aqui só chega despesa que conta
+        BankTransaction outraLoja = grocery(LocalDate.of(2026, 9, 20), "200.00");
+        outraLoja.setNormalizedDescription("posto de gasolina");
 
         when(bankTransactionRepository
-                .findAllByUserIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(eq(USER_ID), any(), any()))
-                .thenReturn(List.of(porCategoria, porPalavraChave, abaixoDoPiso, ignorada, transferenciaInterna));
+                .findCountedExpensesFrom(eq(USER_ID), any(), any(), any()))
+                .thenReturn(List.of(porCategoria, porPalavraChave, outraLoja));
 
         IncomePatternResponse response = service.analyze(EMAIL, HOJE);
 
@@ -553,15 +542,12 @@ class IncomePatternServiceTest {
         UUID seriesId = UUID.randomUUID();
         IncomeSource salary = IncomeSource.builder().id(UUID.randomUUID()).kind(IncomeSource.Kind.SALARY)
                 .name("Salário").confirmed(true).active(true).seriesId(seriesId).build();
-        List<UUID> ids = new ArrayList<>();
         List<BankTransaction> txs = new ArrayList<>();
         for (LocalDate d : dates) {
             UUID id = UUID.randomUUID();
-            ids.add(id);
             txs.add(credit(id, d, "4400.00", false));
         }
-        givenSeriesLinks(seriesId, ids.toArray(new UUID[0]));
-        when(bankTransactionRepository.findAllByUserIdAndIdIn(eq(USER_ID), eq(ids))).thenReturn(txs);
+        givenLinked(seriesId, txs);
         return salary;
     }
 
@@ -572,17 +558,12 @@ class IncomePatternServiceTest {
                 .ignored(false).internalTransfer(false).refunded(false).build();
     }
 
-    private void givenSeriesLinks(UUID seriesId, UUID... txIds) {
-        when(linkRepository.findAllBySeriesIdIn(List.of(seriesId))).thenReturn(linksFor(seriesId, txIds));
+    private void givenLinked(UUID seriesId, List<BankTransaction> transactions) {
+        linkedBySeries.put(seriesId, transactions);
     }
 
-    private List<RecurringSeriesLink> linksFor(UUID seriesId, UUID... txIds) {
-        List<RecurringSeriesLink> links = new ArrayList<>();
-        for (UUID txId : txIds) {
-            links.add(RecurringSeriesLink.builder().id(UUID.randomUUID()).seriesId(seriesId)
-                    .bankTransactionId(txId).build());
-        }
-        return links;
+    private record Linked(UUID getSeriesId, BankTransaction getTransaction)
+            implements RecurringSeriesLinkRepository.LinkedTransaction {
     }
 
     private BankTransaction credit(UUID id, LocalDate date, String amount, boolean ignored) {
@@ -601,8 +582,9 @@ class IncomePatternServiceTest {
         // a janela das compras de mercado fecha (exclusiva) no dia seguinte a HOJE
         org.mockito.ArgumentCaptor<OffsetDateTime> fim = org.mockito.ArgumentCaptor.forClass(OffsetDateTime.class);
         org.mockito.Mockito.verify(bankTransactionRepository, org.mockito.Mockito.atLeastOnce())
-                .findAllByUserIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(
-                        org.mockito.ArgumentMatchers.eq(USER_ID), org.mockito.ArgumentMatchers.any(), fim.capture());
+                .findCountedExpensesFrom(
+                        org.mockito.ArgumentMatchers.eq(USER_ID), org.mockito.ArgumentMatchers.any(), fim.capture(),
+                        org.mockito.ArgumentMatchers.any());
         org.assertj.core.api.Assertions.assertThat(fim.getAllValues())
                 .containsOnly(OffsetDateTime.parse("2026-04-01T00:00:00Z"));
     }

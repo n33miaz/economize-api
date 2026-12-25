@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -26,6 +27,20 @@ public interface CategoryRepository extends JpaRepository<Category, UUID> {
                      c.name asc
             """)
     List<Category> findVisibleTo(@Param("userId") UUID userId);
+
+    /**
+     * Os catálogos de VÁRIAS pessoas numa ida só: as do sistema e as pessoais de
+     * cada uma, sem ordem. Quem chama separa por dono — a categoria pessoal de um
+     * não pode aparecer no catálogo do outro.
+     *
+     * <p>Nunca chame com a lista vazia: {@code in ()} não é SQL válido.
+     */
+    @Query("""
+            select c from Category c
+            left join fetch c.parent
+            where c.user is null or c.user.id in :userIds
+            """)
+    List<Category> findVisibleToAny(@Param("userIds") Collection<UUID> userIds);
 
     // Categoria utilizável pelo usuário — do sistema ou dele; barra acesso a alheias
     @Query("""

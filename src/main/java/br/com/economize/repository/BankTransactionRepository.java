@@ -143,6 +143,98 @@ public interface BankTransactionRepository extends JpaRepository<BankTransaction
                                       @Param("start") OffsetDateTime start,
                                       @Param("end") OffsetDateTime end);
 
+    /**
+     * O que se gastou por categoria na janela, para o teto (EC-204). A mesma
+     * regra de {@code getNetAmount()} e {@code countsInTotals()} das somas
+     * acima, mas só de DÉBITO pelo sinal e só do que tem categoria. Cada linha é
+     * {@code [categoryId (UUID), soma negativa ou zero (BigDecimal)]}.
+     */
+    @Query("""
+            select t.categoryId,
+                   sum(case when t.amount + t.refundedAmount > 0 then 0
+                            else t.amount + t.refundedAmount end)
+            from BankTransaction t
+            where t.user.id = :userId and t.date >= :start and t.date < :end
+              and t.amount < 0
+              and t.categoryId is not null
+              and t.internalTransfer = false
+              and t.refunded = false
+              and t.ignored = false
+            group by t.categoryId
+            """)
+    List<Object[]> sumSpentByCategory(@Param("userId") UUID userId,
+                                      @Param("start") OffsetDateTime start,
+                                      @Param("end") OffsetDateTime end);
+
+    /**
+     * Todas as despesas que contam nas somas, da mais recente para a mais
+     * antiga. É o histórico que as parcelas e as dívidas precisam: entrada,
+     * perna interna, estorno e linha descartada ficam no banco.
+     */
+    @Query("""
+            select t from BankTransaction t
+            where t.user.id = :userId
+              and t.amount < 0
+              and t.internalTransfer = false
+              and t.refunded = false
+              and t.ignored = false
+            order by t.date desc
+            """)
+    List<BankTransaction> findCountedExpenses(@Param("userId") UUID userId);
+
+    /**
+     * As despesas que contam nas somas, dentro da janela e de {@code floor} para
+     * cima. {@code floor} é positivo; o valor comparado é o bruto da linha.
+     */
+    @Query("""
+            select t from BankTransaction t
+            where t.user.id = :userId and t.date >= :start and t.date < :end
+              and t.amount < 0 and abs(t.amount) >= :floor
+              and t.internalTransfer = false
+              and t.refunded = false
+              and t.ignored = false
+            order by t.date desc
+            """)
+    List<BankTransaction> findCountedExpensesFrom(@Param("userId") UUID userId,
+                                                  @Param("start") OffsetDateTime start,
+                                                  @Param("end") OffsetDateTime end,
+                                                  @Param("floor") BigDecimal floor);
+
+    /** As colunas do extrato que dizem se a linha é investimento, e mais nenhuma. */
+    interface StatementLine {
+        UUID getId();
+
+        OffsetDateTime getDate();
+
+        String getType();
+
+        BigDecimal getAmount();
+
+        String getDescription();
+
+        String getDisplayAlias();
+
+        String getCategory();
+
+        UUID getCategoryId();
+
+        UUID getAccountId();
+    }
+
+    /** O extrato da janela sem as pernas internas, só com as colunas de {@link StatementLine}. */
+    @Query("""
+            select t.id as id, t.date as date, t.type as type, t.amount as amount,
+                   t.description as description, t.displayAlias as displayAlias,
+                   t.category as category, t.categoryId as categoryId, t.accountId as accountId
+            from BankTransaction t
+            where t.user.id = :userId and t.date >= :start and t.date < :end
+              and t.internalTransfer = false
+            order by t.date desc
+            """)
+    List<StatementLine> findStatementLines(@Param("userId") UUID userId,
+                                           @Param("start") OffsetDateTime start,
+                                           @Param("end") OffsetDateTime end);
+
     // ------------------------------------------------------------------
     // EC-149: a VISÃO DA CASA. As duas consultas abaixo são a soma e a listagem
     // de um membro com os parâmetros DELE (categorias ocultas, contas

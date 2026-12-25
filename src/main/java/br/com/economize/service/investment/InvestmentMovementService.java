@@ -2,7 +2,6 @@ package br.com.economize.service.investment;
 
 import br.com.economize.dto.investment.InvestmentResponses;
 import br.com.economize.exception.ResourceNotFoundException;
-import br.com.economize.model.BankTransaction;
 import br.com.economize.model.Category;
 import br.com.economize.model.ConnectorAccount;
 import br.com.economize.model.User;
@@ -129,14 +128,14 @@ public class InvestmentMovementService {
         BigDecimal yield = BigDecimal.ZERO;
         BigDecimal other = BigDecimal.ZERO;
 
-        for (BankTransaction tx : transactionRepository
-                .findAllByUserIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(user.getId(), start, end)) {
-            // perna de pagamento de fatura não é investimento, seja qual for o texto
-            if (tx.isInternalTransfer()) continue;
+        // perna de pagamento de fatura não é investimento, seja qual for o texto:
+        // a consulta já a deixa de fora
+        for (BankTransactionRepository.StatementLine tx
+                : transactionRepository.findStatementLines(user.getId(), start, end)) {
             String normalized = DescriptionNormalizer.normalize(tx.getDescription());
             if (!isInvestment(tx, normalized, investmentCategories)) continue;
 
-            String kind = classify(tx, normalized);
+            String kind = classify(tx.getAmount(), tx.getType(), normalized);
             BigDecimal magnitude = tx.getAmount().abs();
             switch (kind) {
                 case KIND_APPLY -> applied = applied.add(magnitude);
@@ -150,7 +149,8 @@ public class InvestmentMovementService {
                     tx.getDate().toLocalDate(),
                     kind,
                     tx.getAmount(),
-                    tx.displayDescription(),
+                    tx.getDisplayAlias() != null && !tx.getDisplayAlias().isBlank()
+                            ? tx.getDisplayAlias() : tx.getDescription(),
                     institutionOf(account),
                     tx.getAccountId()));
         }
@@ -171,7 +171,8 @@ public class InvestmentMovementService {
                 .toList();
     }
 
-    private boolean isInvestment(BankTransaction tx, String normalized, Set<UUID> investmentCategories) {
+    private boolean isInvestment(BankTransactionRepository.StatementLine tx, String normalized,
+                                 Set<UUID> investmentCategories) {
         if ("INVESTMENT".equals(tx.getCategory())) return true;
         if (tx.getCategoryId() != null && investmentCategories.contains(tx.getCategoryId())) return true;
         return INVESTMENT_TERMS.matcher(normalized).find();
@@ -190,10 +191,10 @@ public class InvestmentMovementService {
      * é dinheiro indo para o investimento — APPLY ("CDB Mercado Pago" negativo
      * é aplicação, e a categoria já disse que é investimento).
      */
-    static String classify(BankTransaction tx, String normalized) {
-        boolean credit = tx.getAmount().signum() != 0
-                ? tx.getAmount().signum() > 0
-                : "CREDIT".equalsIgnoreCase(tx.getType());
+    static String classify(BigDecimal amount, String type, String normalized) {
+        boolean credit = amount.signum() != 0
+                ? amount.signum() > 0
+                : "CREDIT".equalsIgnoreCase(type);
         boolean yieldText = YIELD_TERMS.matcher(normalized).find();
         boolean redeemText = REDEEM_TERMS.matcher(normalized).find();
         boolean applyText = APPLY_TERMS.matcher(normalized).find();

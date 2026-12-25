@@ -130,9 +130,8 @@ class FamilyAnalyticsServiceTest {
 
         petsDaBia = Category.builder().id(UUID.randomUUID()).name("Pets").slug("pets")
                 .user(bia).flow(Category.Flow.EXPENSE).build();
-        when(categoryRepository.findVisibleTo(ana.getId())).thenReturn(List.of(alimentacao, saude, farmacia));
-        when(categoryRepository.findVisibleTo(bia.getId())).thenReturn(List.of(alimentacao, saude, farmacia, petsDaBia));
-        when(categoryRepository.findVisibleTo(caio.getId())).thenReturn(List.of(alimentacao, saude, farmacia));
+        when(categoryRepository.findVisibleToAny(anyCollection()))
+                .thenReturn(List.of(alimentacao, saude, farmacia, petsDaBia));
 
         when(bankTransactionRepository.sumByCategoryShared(any(), any(), any(), anyCollection(), anyCollection(), anyBoolean()))
                 .thenReturn(List.of());
@@ -141,6 +140,19 @@ class FamilyAnalyticsServiceTest {
     }
 
     // ------------------------------------------------------------ análise
+
+    @Test
+    @DisplayName("os catálogos vêm juntos do banco, mas a categoria pessoal de um não entra no do outro")
+    void catalogoDeUmNaoServeAoOutro() {
+        // id que só o catálogo da Bia conhece, numa linha da Ana
+        when(bankTransactionRepository.sumByCategoryShared(eq(ana.getId()), any(), any(),
+                anyCollection(), anyCollection(), anyBoolean()))
+                .thenReturn(List.of(new Row(petsDaBia.getId(), "DEBIT", new BigDecimal("-10.00"), 1)));
+
+        assertThat(service.monthly(ANA, JULHO).members().get(0).categories()).singleElement()
+                .satisfies(fatia -> assertThat(fatia.categoryName()).isEqualTo("Sem categoria"));
+        verify(categoryRepository).findVisibleToAny(Set.of(ana.getId(), bia.getId()));
+    }
 
     @Test
     @DisplayName("combined soma quem mostra algo; NONE aparece com totals nulo; eu entro por inteiro mesmo em NONE")

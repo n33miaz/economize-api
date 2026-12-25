@@ -3,8 +3,10 @@ package br.com.economize.service;
 import br.com.economize.dto.analytics.CommitmentsResponse;
 import br.com.economize.dto.analytics.IncomePatternResponse;
 import br.com.economize.exception.ResourceNotFoundException;
+import br.com.economize.model.BankTransaction;
 import br.com.economize.model.IncomeSource;
 import br.com.economize.model.User;
+import br.com.economize.repository.BankTransactionRepository;
 import br.com.economize.repository.IncomeSourceRepository;
 import br.com.economize.repository.UserRepository;
 import br.com.economize.service.recurrence.RecurringDebtResolver;
@@ -72,6 +74,7 @@ public class CommitmentPanelService {
 
     private final InstallmentProjectionService installmentProjectionService;
     private final RecurringDebtResolver recurringDebtResolver;
+    private final BankTransactionRepository bankTransactionRepository;
     private final IncomeSourceRepository incomeSourceRepository;
     private final IncomePatternService incomePatternService;
     private final UserRepository userRepository;
@@ -82,6 +85,7 @@ public class CommitmentPanelService {
 
     public CommitmentPanelService(InstallmentProjectionService installmentProjectionService,
                                   RecurringDebtResolver recurringDebtResolver,
+                                  BankTransactionRepository bankTransactionRepository,
                                   IncomeSourceRepository incomeSourceRepository,
                                   IncomePatternService incomePatternService,
                                   UserRepository userRepository,
@@ -89,6 +93,7 @@ public class CommitmentPanelService {
                                   @Value("${economize.commitments.threshold-pct:40}") BigDecimal defaultThresholdPct) {
         this.installmentProjectionService = installmentProjectionService;
         this.recurringDebtResolver = recurringDebtResolver;
+        this.bankTransactionRepository = bankTransactionRepository;
         this.incomeSourceRepository = incomeSourceRepository;
         this.incomePatternService = incomePatternService;
         this.userRepository = userRepository;
@@ -126,13 +131,16 @@ public class CommitmentPanelService {
         YearMonth atual = YearMonth.from(today);
         YearMonth ultimo = atual.plusMonths(horizonte - 1L);
 
+        // O extrato é lido uma vez só: a projeção e o resolvedor olham o mesmo
+        List<BankTransaction> despesas = bankTransactionRepository.findCountedExpenses(user.getId());
+
         // Os parcelamentos em aberto que a projeção conta: a mesma dívida, vista
         // pelo resolvedor, não pode entrar de novo
         List<InstallmentProjectionService.Series> projetadas =
-                installmentProjectionService.overviewFor(user.getEmail(), atual).series().stream()
+                installmentProjectionService.overviewFor(user, atual, despesas).series().stream()
                         .filter(serie -> !serie.finished() && serie.remaining() > 0).toList();
         List<RecurringDebtResolver.RecurringDebt> devidas =
-                recurringDebtResolver.debtsOf(user.getId(), today, ultimo.atEndOfMonth());
+                recurringDebtResolver.debtsOf(user.getId(), despesas, today, ultimo.atEndOfMonth());
 
         Map<YearMonth, BigDecimal> parcelas = new HashMap<>();
         for (InstallmentProjectionService.Series serie : projetadas) {

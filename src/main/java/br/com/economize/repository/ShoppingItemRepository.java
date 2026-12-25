@@ -28,6 +28,25 @@ public interface ShoppingItemRepository extends JpaRepository<ShoppingItem, UUID
     List<ShoppingItem> findAllByTripIdInOrderByCreatedAtAsc(Collection<UUID> tripIds);
 
     /**
+     * A soma do corredor de cada viagem, feita no banco: quantidade × preço dos
+     * itens pegos, com preço e sem lápide — a mesma regra de
+     * {@link ShoppingItem#countsTowardsTotal()}. Cada linha é
+     * {@code [tripId (UUID), soma (BigDecimal, sem arredondar)]}; viagem sem
+     * item que conte não aparece.
+     *
+     * <p>Nunca chame com a lista vazia: {@code in ()} não é SQL válido.
+     */
+    @Query("""
+            select i.tripId, sum(i.quantity * i.unitPrice) from ShoppingItem i
+            where i.tripId in :tripIds
+              and i.checked = true
+              and i.deleted = false
+              and i.unitPrice is not null
+            group by i.tripId
+            """)
+    List<Object[]> sumByTrip(@Param("tripIds") Collection<UUID> tripIds);
+
+    /**
      * O histórico de preços de um produto: as últimas vezes em que alguém da
      * casa (ou a própria pessoa) anotou um preço para este nome normalizado.
      *

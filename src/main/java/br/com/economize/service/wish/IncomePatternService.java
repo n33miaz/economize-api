@@ -8,7 +8,6 @@ import br.com.economize.model.ConnectorAccount;
 import br.com.economize.model.IncomeSource;
 import br.com.economize.model.PurchasePreference;
 import br.com.economize.model.RecurringSeries;
-import br.com.economize.model.RecurringSeriesLink;
 import br.com.economize.model.User;
 import br.com.economize.repository.BankTransactionRepository;
 import br.com.economize.repository.CategoryRepository;
@@ -33,6 +32,7 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -226,9 +226,11 @@ public class IncomePatternService {
         List<IncomeSource> declared = incomeSourceRepository.findAllByUserIdAndActiveTrue(userId);
         List<SourceData> result = new ArrayList<>();
         if (!declared.isEmpty()) {
+            Map<UUID, List<BankTransaction>> porSerie = linkedTransactions(userId, declared.stream()
+                    .map(IncomeSource::getSeriesId).filter(java.util.Objects::nonNull).distinct().toList());
             for (IncomeSource source : declared) {
                 List<Occ> occurrences = source.getSeriesId() != null
-                        ? occurrencesForSeries(userId, List.of(source.getSeriesId()), today)
+                        ? occurrencesOf(porSerie.getOrDefault(source.getSeriesId(), List.of()), today)
                         : List.of();
                 String origin = source.getSeriesId() != null ? "MEASURED" : "INFORMED";
                 result.add(new SourceData(source.getId(), source.getSeriesId(), source.getKind(),
@@ -241,12 +243,15 @@ public class IncomePatternService {
         // Sem fonte declarada nenhuma: cai nas séries INCOME que o extrato já
         // provou, mesmo filtro de IncomeSourceService.suggestions — descartada
         // ou irregular não vira sugestão de padrão
-        for (RecurringSeries series : recurringSeriesRepository.findAllByUserId(userId)) {
-            if (series.getFlow() != RecurringSeries.Flow.INCOME) continue;
-            if (!series.isActive() || series.isDismissed()) continue;
-            if (series.getCadence() == RecurringSeries.Cadence.IRREGULAR) continue;
-
-            List<Occ> occurrences = occurrencesForSeries(userId, List.of(series.getId()), today);
+        List<RecurringSeries> provadas = recurringSeriesRepository.findAllByUserId(userId).stream()
+                .filter(series -> series.getFlow() == RecurringSeries.Flow.INCOME)
+                .filter(series -> series.isActive() && !series.isDismissed())
+                .filter(series -> series.getCadence() != RecurringSeries.Cadence.IRREGULAR)
+                .toList();
+        Map<UUID, List<BankTransaction>> porSerie = linkedTransactions(userId,
+                provadas.stream().map(RecurringSeries::getId).toList());
+        for (RecurringSeries series : provadas) {
+            List<Occ> occurrences = occurrencesOf(porSerie.getOrDefault(series.getId(), List.of()), today);
             String label = series.getDisplayName() != null ? series.getDisplayName() : series.getMerchantKey();
             IncomeSource.Kind kind = IncomeSourceService.guessKind(label + " " + series.getMerchantKey());
             result.add(new SourceData(null, series.getId(), kind, label, false, "MEASURED",
@@ -255,17 +260,23 @@ public class IncomePatternService {
         return result;
     }
 
+    /** Os lançamentos de cada série, todas numa ida só ao banco: eram duas por fonte de renda. */
+    private Map<UUID, List<BankTransaction>> linkedTransactions(UUID userId, List<UUID> seriesIds) {
+        Map<UUID, List<BankTransaction>> porSerie = new HashMap<>();
+        if (seriesIds.isEmpty()) return porSerie;
+        for (RecurringSeriesLinkRepository.LinkedTransaction link
+                : linkRepository.findLinkedTransactions(userId, seriesIds)) {
+            porSerie.computeIfAbsent(link.getSeriesId(), id -> new ArrayList<>()).add(link.getTransaction());
+        }
+        return porSerie;
+    }
+
     /**
      * Uma ocorrência por mês (o crédito de MAIOR valor — descarta recarga/
      * adiantamento extra) e dedupe por data (duas origens do mesmo crédito no
      * mesmo dia contam uma vez).
      */
-    private List<Occ> occurrencesForSeries(UUID userId, List<UUID> seriesIds, LocalDate today) {
-        List<RecurringSeriesLink> links = linkRepository.findAllBySeriesIdIn(seriesIds);
-        if (links.isEmpty()) return List.of();
-        List<UUID> txIds = links.stream().map(RecurringSeriesLink::getBankTransactionId).toList();
-        List<BankTransaction> transactions = bankTransactionRepository.findAllByUserIdAndIdIn(userId, txIds);
-
+    private List<Occ> occurrencesOf(List<BankTransaction> transactions, LocalDate today) {
         LocalDate cutoff = today.minusMonths(HISTORY_MONTHS);
         Map<LocalDate, BigDecimal> byDate = new TreeMap<>();
         for (BankTransaction tx : transactions) {
@@ -469,18 +480,16 @@ public class IncomePatternService {
         Set<UUID> categoryIds = groceryCategoryIds();
         LocalDate from = today.minusMonths(GROCERY_WINDOW_MONTHS);
         List<BankTransaction> transactions = bankTransactionRepository
-                .findAllByUserIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(userId,
+                .findCountedExpensesFrom(userId,
                         from.atStartOfDay().atOffset(ZoneOffset.UTC),
-                        today.plusDays(1).atStartOfDay().atOffset(ZoneOffset.UTC));
+                        today.plusDays(1).atStartOfDay().atOffset(ZoneOffset.UTC),
+                        GROCERY_FLOOR);
 
         List<PurchaseAdvisor.PurchaseRecord> result = new ArrayList<>();
         for (BankTransaction tx : transactions) {
-            if (!tx.countsInTotals()) continue;
-            if (tx.getAmount() == null || tx.getAmount().signum() >= 0) continue;
             boolean isGrocery = (tx.getCategoryId() != null && categoryIds.contains(tx.getCategoryId()))
                     || matchesGroceryKeyword(tx.getNormalizedDescription());
             if (!isGrocery) continue;
-            if (tx.getAmount().abs().compareTo(GROCERY_FLOOR) < 0) continue;
             result.add(new PurchaseAdvisor.PurchaseRecord(utcDay(tx.getDate()), tx.getAmount()));
         }
         return result;

@@ -26,8 +26,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 
 /**
  * A visão compartilhada da casa (EC-149): o que cada membro mostra, somado.
@@ -67,6 +65,10 @@ public class FamilyAnalyticsService {
         Totals combined = new Totals();
         Map<UUID, String> combinedNames = new HashMap<>();
 
+        Map<UUID, Map<UUID, Category>> catalogs = catalogsOf(members.stream()
+                .filter(member -> member.getId().equals(me.getId())
+                        || member.getShareScope() != FamilyMember.ShareScope.NONE)
+                .toList());
         for (FamilyMember member : members) {
             boolean isMe = member.getId().equals(me.getId());
             if (!isMe && member.getShareScope() == FamilyMember.ShareScope.NONE) {
@@ -78,7 +80,7 @@ public class FamilyAnalyticsService {
                 continue;
             }
 
-            Map<UUID, Category> catalog = catalogOf(member);
+            Map<UUID, Category> catalog = catalogs.get(member.getUser().getId());
             Totals totals = sharedTotals(member, isMe, window, catalog);
             Map<UUID, String> names = namesFor(totals.byCategory.keySet(), catalog);
 
@@ -123,12 +125,19 @@ public class FamilyAnalyticsService {
             members = memberRepository.findAllByGroupIdOrderByJoinedAtAsc(me.getGroup().getId());
         }
 
+        // O catálogo só serve para achar as filhas das categorias ocultas
+        Map<UUID, Map<UUID, Category>> catalogs = catalogsOf(members.stream()
+                .filter(member -> !member.getId().equals(me.getId())
+                        && member.getShareScope() == FamilyMember.ShareScope.TRANSACTIONS
+                        && !member.getHiddenCategoryIds().isEmpty())
+                .toList());
         List<FamilyTransactionResponse> rows = new ArrayList<>();
         for (FamilyMember member : members) {
             boolean isMe = member.getId().equals(me.getId());
             if (!isMe && member.getShareScope() != FamilyMember.ShareScope.TRANSACTIONS) continue;
 
-            Set<UUID> hidden = isMe ? Set.of() : effectiveHidden(member, catalogOf(member));
+            Set<UUID> hidden = isMe ? Set.of() : effectiveHidden(member,
+                    catalogs.getOrDefault(member.getUser().getId(), Map.of()));
             Set<UUID> shared = isMe ? Set.of() : member.getSharedAccountIds();
             boolean unassigned = isMe || member.isIncludeUnassigned();
 
@@ -226,12 +235,24 @@ public class FamilyAnalyticsService {
     }
 
     /**
-     * O catálogo do DONO da linha: categoria do sistema tem nome global;
-     * pessoal, o nome que o membro deu — e só o catálogo dele o conhece.
+     * O catálogo de cada DONO de linha, por id de usuário: categoria do sistema
+     * tem nome global; pessoal, o nome que o membro deu — e só o catálogo dele o
+     * conhece. Todos saem numa consulta só e são separados aqui, para a
+     * categoria pessoal de um nunca entrar no catálogo de outro.
      */
-    private Map<UUID, Category> catalogOf(FamilyMember member) {
-        return categoryRepository.findVisibleTo(member.getUser().getId()).stream()
-                .collect(Collectors.toMap(Category::getId, Function.identity(), (a, b) -> a));
+    private Map<UUID, Map<UUID, Category>> catalogsOf(List<FamilyMember> members) {
+        Map<UUID, Map<UUID, Category>> catalogs = new HashMap<>();
+        if (members.isEmpty()) return catalogs;
+        members.forEach(member -> catalogs.put(member.getUser().getId(), new HashMap<>()));
+        for (Category category : categoryRepository.findVisibleToAny(catalogs.keySet())) {
+            if (category.getUser() == null) {
+                catalogs.values().forEach(catalog -> catalog.put(category.getId(), category));
+            } else {
+                Map<UUID, Category> own = catalogs.get(category.getUser().getId());
+                if (own != null) own.put(category.getId(), category);
+            }
+        }
+        return catalogs;
     }
 
     private static Map<UUID, String> namesFor(Set<UUID> categoryIds, Map<UUID, Category> catalog) {

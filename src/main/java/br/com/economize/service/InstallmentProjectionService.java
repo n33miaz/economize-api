@@ -82,15 +82,20 @@ public class InstallmentProjectionService {
     public Overview overviewFor(String email, YearMonth hoje) {
         User user = userRepository.findByEmail(email)
                 .orElseThrow(() -> new ResourceNotFoundException("Usuário não encontrado"));
+        return overviewFor(user, hoje, bankTransactionRepository.findCountedExpenses(user.getId()));
+    }
 
+    /**
+     * A projeção sobre um extrato que quem chama já leu.
+     *
+     * @param despesas o histórico de {@link BankTransactionRepository#findCountedExpenses}
+     */
+    Overview overviewFor(User user, YearMonth hoje, List<BankTransaction> despesas) {
         // Chave: estabelecimento + total de parcelas. Duas compras de 3x na
         // mesma loja colidiriam — o desempate vem abaixo, quando o número de
         // parcela se repete dentro do grupo
         Map<String, List<Seen>> grupos = new LinkedHashMap<>();
-        for (BankTransaction tx : bankTransactionRepository
-                .findAllByUserIdOrderByDateDesc(user.getId())) {
-            if (!tx.countsInTotals()) continue;
-            if (tx.getAmount().signum() >= 0) continue;
+        for (BankTransaction tx : despesas) {
             DebtClassifier.DebtSignal sinal = DebtClassifier.classify(tx.getDescription());
             if (sinal.installment() == null || sinal.total() == null) continue;
             if (sinal.total() < 2 || sinal.total() > MAX_PARCELAS) continue;

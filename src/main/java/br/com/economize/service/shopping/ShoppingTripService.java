@@ -41,6 +41,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * O carrinho de compras (V39): a compra registrada no corredor do mercado,
@@ -130,14 +131,8 @@ public class ShoppingTripService {
 
         long open = tripRepository.countVisibleByStatus(viewer.userId(), group, ShoppingTrip.Status.OPEN);
 
-        ShoppingResponses.LastTrip last = tripRepository
-                .findVisibleClosed(viewer.userId(), group, FINISHED, PageRequest.of(0, 1))
-                .stream().findFirst()
-                .map(trip -> new ShoppingResponses.LastTrip(
-                        trip.getClientId(), trip.getStoreName(),
-                        spent(trip, itemRepository.findAllByTripIdOrderByCreatedAtAsc(trip.getId())),
-                        trip.getClosedAt()))
-                .orElse(null);
+        List<ShoppingTrip> latest = tripRepository
+                .findVisibleClosed(viewer.userId(), group, FINISHED, PageRequest.of(0, 1));
 
         // O mês corrente em UTC, como o resto do projeto (ver FamilyController)
         YearMonth month = YearMonth.now(ZoneOffset.UTC);
@@ -145,9 +140,14 @@ public class ShoppingTripService {
         OffsetDateTime end = month.plusMonths(1).atDay(1).atStartOfDay().atOffset(ZoneOffset.UTC);
         List<ShoppingTrip> ofMonth = tripRepository.findVisibleClosedInWindow(
                 viewer.userId(), group, FINISHED, start, end);
-        Map<UUID, List<ShoppingItem>> itemsByTrip = itemsByTrip(ofMonth);
+        Map<UUID, BigDecimal> spentByTrip = spentByTrip(latest, ofMonth);
+        ShoppingResponses.LastTrip last = latest.stream().findFirst()
+                .map(trip -> new ShoppingResponses.LastTrip(
+                        trip.getClientId(), trip.getStoreName(),
+                        spentByTrip.get(trip.getId()), trip.getClosedAt()))
+                .orElse(null);
         BigDecimal monthTotal = ofMonth.stream()
-                .map(trip -> spent(trip, itemsByTrip.getOrDefault(trip.getId(), List.of())))
+                .map(trip -> spentByTrip.get(trip.getId()))
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
                 .setScale(2, RoundingMode.HALF_UP);
 
@@ -533,6 +533,24 @@ public class ShoppingTripService {
         return trip.getReceiptTotal() != null
                 ? trip.getReceiptTotal().setScale(2, RoundingMode.HALF_UP)
                 : total(items);
+    }
+
+    /**
+     * O mesmo que {@link #spent} para várias viagens, com a soma do corredor
+     * feita no banco — e só para as viagens sem o total da nota.
+     */
+    private Map<UUID, BigDecimal> spentByTrip(List<ShoppingTrip> latest, List<ShoppingTrip> ofMonth) {
+        Map<UUID, BigDecimal> spent = new HashMap<>();
+        Set<UUID> withoutReceipt = new HashSet<>();
+        Stream.concat(latest.stream(), ofMonth.stream()).forEach(trip -> {
+            spent.put(trip.getId(), spent(trip, List.of()));
+            if (trip.getReceiptTotal() == null) withoutReceipt.add(trip.getId());
+        });
+        if (!withoutReceipt.isEmpty()) {
+            itemRepository.sumByTrip(withoutReceipt).forEach(row ->
+                    spent.put((UUID) row[0], ((BigDecimal) row[1]).setScale(2, RoundingMode.HALF_UP)));
+        }
+        return spent;
     }
 
     private ShoppingResponses.TripItem respond(ShoppingTrip trip) {

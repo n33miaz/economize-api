@@ -1,7 +1,6 @@
 package br.com.economize.service.investment;
 
 import br.com.economize.dto.investment.InvestmentResponses;
-import br.com.economize.model.BankTransaction;
 import br.com.economize.model.Category;
 import br.com.economize.model.ConnectorAccount;
 import br.com.economize.model.User;
@@ -80,43 +79,40 @@ class InvestmentMovementServiceTest {
                 userRepository, 12, Clock.systemUTC());
     }
 
-    private BankTransaction tx(String descricao, String valor, UUID categoryId, String legacy, UUID accountId,
-                               boolean internal) {
+    /**
+     * A linha como a consulta a devolve. A perna interna não chega aqui: quem a
+     * deixa de fora é a consulta, provada em {@code BankTransactionRepositoryTest}.
+     */
+    private record Linha(UUID getId, OffsetDateTime getDate, String getType, BigDecimal getAmount,
+                         String getDescription, String getDisplayAlias, String getCategory,
+                         UUID getCategoryId, UUID getAccountId)
+            implements BankTransactionRepository.StatementLine {
+    }
+
+    private BankTransactionRepository.StatementLine tx(String descricao, String valor, UUID categoryId,
+                                                       String legacy, UUID accountId) {
         BigDecimal amount = new BigDecimal(valor);
-        return BankTransaction.builder()
-                .id(UUID.randomUUID())
-                .user(user)
-                .transactionId(UUID.randomUUID().toString())
-                .type(amount.signum() < 0 ? "DEBIT" : "CREDIT")
-                .amount(amount)
-                .description(descricao)
-                .categoryId(categoryId)
-                .category(legacy)
-                .accountId(accountId)
-                .internalTransfer(internal)
-                .date(OffsetDateTime.now(ZoneOffset.UTC).minusDays(3))
-                .build();
+        return new Linha(UUID.randomUUID(), OffsetDateTime.now(ZoneOffset.UTC).minusDays(3),
+                amount.signum() < 0 ? "DEBIT" : "CREDIT", amount, descricao, null, legacy, categoryId, accountId);
     }
 
     @Test
     @DisplayName("classifica APPLY, REDEEM, YIELD e OTHER e soma os totais em valor absoluto")
     void classificaMovimentos() {
-        when(transactionRepository.findAllByUserIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(
+        when(transactionRepository.findStatementLines(
                 eq(user.getId()), any(), any())).thenReturn(List.of(
-                tx("Aplicação CDB Inter", "-1000.00", INVESTIMENTOS, "INVESTMENT", CONTA_INTER, false),
-                tx("Resgate CDB Inter", "500.00", INVESTIMENTOS, "INVESTMENT", CONTA_INTER, false),
-                tx("Rendimentos", "12.34", INVESTIMENTOS, "INVESTMENT", null, false),
+                tx("Aplicação CDB Inter", "-1000.00", INVESTIMENTOS, "INVESTMENT", CONTA_INTER),
+                tx("Resgate CDB Inter", "500.00", INVESTIMENTOS, "INVESTMENT", CONTA_INTER),
+                tx("Rendimentos", "12.34", INVESTIMENTOS, "INVESTMENT", null),
                 // sem categoria: entra pelo TEXTO ("cdb"), e débito é aplicação
-                tx("CDB Mercado Pago", "-200.00", null, null, null, false),
+                tx("CDB Mercado Pago", "-200.00", null, null, null),
                 // débito com texto de rendimento é ajuste (IR), não aplicação
-                tx("IR sobre rendimentos", "-3.00", INVESTIMENTOS, "INVESTMENT", null, false),
+                tx("IR sobre rendimentos", "-3.00", INVESTIMENTOS, "INVESTMENT", null),
                 // categoria legada como string, sem category_id: também conta
-                tx("Tesouro Direto compra", "-300.00", null, "INVESTMENT", null, false),
+                tx("Tesouro Direto compra", "-300.00", null, "INVESTMENT", null),
                 // "aplicativo" NÃO é aplicação: fronteira de palavra
-                tx("COMPRA APLICATIVO UBER", "-30.00", ALIMENTACAO, "FOOD", null, false),
-                tx("PIX MERCADO CENTRAL", "-50.00", null, null, null, false),
-                // perna interna fica fora seja qual for o texto
-                tx("Resgate", "700.00", INVESTIMENTOS, "INVESTMENT", null, true)));
+                tx("COMPRA APLICATIVO UBER", "-30.00", ALIMENTACAO, "FOOD", null),
+                tx("PIX MERCADO CENTRAL", "-50.00", null, null, null)));
 
         InvestmentResponses.Movements m = service.movements(EMAIL, 12);
 
@@ -143,11 +139,11 @@ class InvestmentMovementServiceTest {
     void categoriasDerivadasContam() {
         UUID tesouroSub = categoryRepository.findVisibleTo(user.getId()).get(2).getId();
         UUID exterior = categoryRepository.findVisibleTo(user.getId()).get(3).getId();
-        when(transactionRepository.findAllByUserIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(
+        when(transactionRepository.findStatementLines(
                 eq(user.getId()), any(), any())).thenReturn(List.of(
-                tx("TD compra", "-100.00", tesouroSub, "tesouro", null, false),
-                tx("Avenue transfer", "-2000.00", exterior, "investimentos-exterior", null, false),
-                tx("Padaria", "-20.00", ALIMENTACAO, "FOOD", null, false)));
+                tx("TD compra", "-100.00", tesouroSub, "tesouro", null),
+                tx("Avenue transfer", "-2000.00", exterior, "investimentos-exterior", null),
+                tx("Padaria", "-20.00", ALIMENTACAO, "FOOD", null)));
 
         InvestmentResponses.Movements m = service.movements(EMAIL, null);
 
@@ -160,7 +156,7 @@ class InvestmentMovementServiceTest {
     @Test
     @DisplayName("a janela é de meses de calendário, o atual incluído, e fora da faixa é 400")
     void janelaDeMeses() {
-        when(transactionRepository.findAllByUserIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(
+        when(transactionRepository.findStatementLines(
                 eq(user.getId()), any(), any())).thenReturn(List.of());
 
         InvestmentResponses.Movements m = service.movements(EMAIL, 3);
@@ -171,7 +167,7 @@ class InvestmentMovementServiceTest {
 
         ArgumentCaptor<OffsetDateTime> start = ArgumentCaptor.forClass(OffsetDateTime.class);
         ArgumentCaptor<OffsetDateTime> end = ArgumentCaptor.forClass(OffsetDateTime.class);
-        verify(transactionRepository).findAllByUserIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(
+        verify(transactionRepository).findStatementLines(
                 eq(user.getId()), start.capture(), end.capture());
         assertThat(start.getValue().toLocalDate()).isEqualTo(m.from());
         // o fim é EXCLUSIVO no dia seguinte, para o lançamento de hoje entrar
@@ -185,23 +181,23 @@ class InvestmentMovementServiceTest {
     @DisplayName("crédito com texto de aplicação é estorno (OTHER); crédito de CDB sem palavra nenhuma é resgate")
     void creditosAmbiguos() {
         assertThat(InvestmentMovementService.classify(
-                tx("Aplicação cancelada", "100.00", INVESTIMENTOS, "INVESTMENT", null, false), "aplicacao cancelada"))
+                new BigDecimal("100.00"), "CREDIT", "aplicacao cancelada"))
                 .isEqualTo("OTHER");
         assertThat(InvestmentMovementService.classify(
-                tx("CDB Mercado Pago", "100.00", null, null, null, false), "cdb mercado pago"))
+                new BigDecimal("100.00"), "CREDIT", "cdb mercado pago"))
                 .isEqualTo("REDEEM");
         assertThat(InvestmentMovementService.classify(
-                tx("Dividendos PETR4", "35.00", null, null, null, false), "dividendos petr4"))
+                new BigDecimal("35.00"), "CREDIT", "dividendos petr4"))
                 .isEqualTo("YIELD");
         assertThat(InvestmentMovementService.classify(
-                tx("Estorno de resgate", "-100.00", INVESTIMENTOS, "INVESTMENT", null, false), "estorno de resgate"))
+                new BigDecimal("-100.00"), "DEBIT", "estorno de resgate"))
                 .isEqualTo("OTHER");
     }
 
     @Test
     @DisplayName("FUSO: às 23h30 de 31/03 no Brasil a janela termina em 31/03 e ainda é a de março")
     void janelaSegueAZonaFinanceira() {
-        when(transactionRepository.findAllByUserIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(
+        when(transactionRepository.findStatementLines(
                 eq(user.getId()), any(), any())).thenReturn(List.of());
 
         InvestmentResponses.Movements m = new InvestmentMovementService(transactionRepository,

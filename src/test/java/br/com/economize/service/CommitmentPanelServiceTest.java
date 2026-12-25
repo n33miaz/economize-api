@@ -694,7 +694,8 @@ class CommitmentPanelServiceTest {
 
         assertThat(cadencia()).isEqualTo(RecurringSeries.Cadence.MONTHLY);
         // O agendamento diz dia 20: é o vencimento mais perto de um mês depois
-        assertThat(recurringDebtResolver.debtsOf(user.getId(), HOJE, LocalDate.of(2026, 12, 31)))
+        assertThat(recurringDebtResolver.debtsOf(user.getId(),
+                transactionRepository.findCountedExpenses(user.getId()), HOJE, LocalDate.of(2026, 12, 31)))
                 .allSatisfy(d -> assertThat(d.dueDates()).allMatch(dia -> dia.getDayOfMonth() == 20));
     }
 

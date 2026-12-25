@@ -1,5 +1,6 @@
 package br.com.economize.repository;
 
+import br.com.economize.model.BankTransaction;
 import br.com.economize.model.RecurringSeriesLink;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -16,6 +17,28 @@ import java.util.UUID;
 public interface RecurringSeriesLinkRepository extends JpaRepository<RecurringSeriesLink, UUID> {
 
     List<RecurringSeriesLink> findAllBySeriesIdIn(Collection<UUID> seriesIds);
+
+    /** Um lançamento conciliado e a série que ficou com ele. */
+    interface LinkedTransaction {
+        UUID getSeriesId();
+
+        BankTransaction getTransaction();
+    }
+
+    /**
+     * Os lançamentos vinculados a estas séries, já com a linha do extrato: só os
+     * conciliados saem do banco, e não o extrato inteiro. O dono é filtro.
+     *
+     * <p>Nunca chame com a lista vazia: {@code in ()} não é SQL válido.
+     */
+    @Query("""
+            select l.seriesId as seriesId, t as transaction
+            from RecurringSeriesLink l
+            join BankTransaction t on t.id = l.bankTransactionId
+            where t.user.id = :userId and l.seriesId in :seriesIds
+            """)
+    List<LinkedTransaction> findLinkedTransactions(@Param("userId") UUID userId,
+                                                   @Param("seriesIds") Collection<UUID> seriesIds);
 
     boolean existsBySeriesId(UUID seriesId);
 
