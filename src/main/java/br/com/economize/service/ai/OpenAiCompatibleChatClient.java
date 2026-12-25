@@ -3,6 +3,7 @@ package br.com.economize.service.ai;
 import br.com.economize.dto.ai.ChatTurn;
 import io.netty.channel.ChannelOption;
 import io.netty.handler.timeout.ReadTimeoutException;
+import io.netty.handler.timeout.WriteTimeoutHandler;
 import io.netty.resolver.DefaultAddressResolverGroup;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -25,6 +26,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Cliente mínimo do {@code /chat/completions} — o protocolo que Gemini, OpenAI,
@@ -65,7 +67,10 @@ public class OpenAiCompatibleChatClient {
                 .clientConnector(new ReactorClientHttpConnector(HttpClient.create()
                         .resolver(DefaultAddressResolverGroup.INSTANCE)
                         .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, (int) connectTimeout.toMillis())
-                        .responseTimeout(readTimeout)))
+                        .responseTimeout(readTimeout)
+                        // o mesmo teto da leitura vale para enviar o pedido
+                        .doOnConnected(conn -> conn.addHandlerLast(
+                                new WriteTimeoutHandler(readTimeout.toMillis(), TimeUnit.MILLISECONDS)))))
                 .codecs(codecs -> codecs.defaultCodecs().maxInMemorySize(-1))
                 .build();
     }
