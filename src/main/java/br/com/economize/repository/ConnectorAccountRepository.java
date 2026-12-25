@@ -1,7 +1,9 @@
 package br.com.economize.repository;
 
 import br.com.economize.model.ConnectorAccount;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -46,6 +48,18 @@ public interface ConnectorAccountRepository extends JpaRepository<ConnectorAccou
     @Query("update ConnectorAccount a set a.pluggyItemId = null "
             + "where a.user.id = :userId and a.pluggyItemId = :pluggyItemId")
     int detachFromItem(@Param("userId") UUID userId, @Param("pluggyItemId") UUID pluggyItemId);
+
+    /**
+     * Trava a linha do usuário até o fim da transação ({@code for no key update}
+     * no Postgres). Quem grava {@code creditLimitSharedWith} trava ANTES de ler
+     * os ponteiros: a regra de um degrau só olha para várias contas, e a trava da
+     * conta gravada não faria um pedido sobre outra conta esperar.
+     *
+     * @return vazio se o usuário foi excluído enquanto se esperava
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select u.id from User u where u.id = :userId")
+    Optional<UUID> lockOwner(@Param("userId") UUID userId);
 
     /**
      * Quem dividia o limite de {@code sourceId} passa a dividir o de

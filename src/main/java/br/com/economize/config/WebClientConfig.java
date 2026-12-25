@@ -2,6 +2,7 @@ package br.com.economize.config;
 
 import io.netty.channel.ChannelOption;
 import io.netty.handler.timeout.ReadTimeoutHandler;
+import io.netty.resolver.AddressResolverGroup;
 import io.netty.resolver.DefaultAddressResolverGroup;
 import io.netty.handler.timeout.WriteTimeoutHandler;
 import org.springframework.beans.factory.annotation.Value;
@@ -17,6 +18,7 @@ import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.netty.http.client.HttpClient;
 
+import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 
@@ -29,6 +31,8 @@ import java.util.concurrent.TimeUnit;
  */
 @Configuration
 public class WebClientConfig {
+
+    private static final Duration PLUGGY_CONNECT_TIMEOUT = Duration.ofSeconds(10);
 
     @Bean
     @Primary
@@ -96,13 +100,22 @@ public class WebClientConfig {
      * <p><b>Tempo.</b> Os 5 s do cliente padrão são para cotação de moeda; um
      * agregador bancário montando uma página de 500 lançamentos leva mais que
      * isso e o timeout cortaria a sync no meio.
+     *
+     * <p>O {@code PluggyClient} espera sem prazo próprio, então o limite de
+     * conectar vale para a fase inteira: ver {@link ConnectPhaseLimit}.
      */
     @Bean
     @SuppressWarnings("null")
     public WebClient pluggyWebClient(WebClient.Builder builder) {
+        return pluggyWebClient(builder, PLUGGY_CONNECT_TIMEOUT, DefaultAddressResolverGroup.INSTANCE);
+    }
+
+    @SuppressWarnings("null")
+    static WebClient pluggyWebClient(WebClient.Builder builder, Duration connectTimeout,
+                                     AddressResolverGroup<InetSocketAddress> resolver) {
         HttpClient httpClient = HttpClient.create()
-                .resolver(DefaultAddressResolverGroup.INSTANCE)
-                .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, 10000)
+                .resolver(resolver)
+                .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, (int) connectTimeout.toMillis())
                 .responseTimeout(Duration.ofSeconds(30))
                 .doOnConnected(conn -> conn
                         .addHandlerLast(new ReadTimeoutHandler(30, TimeUnit.SECONDS))
@@ -110,6 +123,7 @@ public class WebClientConfig {
 
         return builder
                 .clientConnector(new ReactorClientHttpConnector(httpClient))
+                .filter(new ConnectPhaseLimit(connectTimeout))
                 .exchangeStrategies(ExchangeStrategies.builder()
                         .codecs(codecs -> codecs.defaultCodecs().maxInMemorySize(8 * 1024 * 1024))
                         .build())
@@ -161,4 +175,4 @@ public class WebClientConfig {
         requestFactory.setReadTimeout(readTimeout);
         return RestClient.builder().requestFactory(requestFactory);
     }
-}
+}

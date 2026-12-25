@@ -17,10 +17,13 @@ public interface CardBillRepository extends JpaRepository<CardBill, UUID> {
      * Da mais recente para a mais antiga — é a ordem em que a tela lê.
      *
      * <p>Fechamento no mesmo dia: a lida por último vem primeiro. A fatura que
-     * uma fusão trouxe parou no tempo, e a viva segue sincronizando.
+     * uma fusão trouxe parou no tempo, e a viva segue sincronizando. Uma
+     * sincronização carimba a mesma hora em todas as faturas que grava: aí o id
+     * decide, para a ordem não mudar entre duas leituras.
      */
-    @Query("select b from CardBill b where b.accountId = :accountId order by b.closingDate desc, b.syncedAt desc")
-    List<CardBill> findByAccountIdOrderByClosingDateDesc(@Param("accountId") UUID accountId);
+    @Query("select b from CardBill b where b.accountId = :accountId order by b.closingDate desc, "
+            + "b.syncedAt desc, b.id desc")
+    List<CardBill> findNewestFirstByAccountId(@Param("accountId") UUID accountId);
 
     /** O par que a re-sincronização usa para ATUALIZAR em vez de duplicar. */
     Optional<CardBill> findByAccountIdAndExternalId(UUID accountId, String externalId);

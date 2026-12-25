@@ -78,7 +78,7 @@ class CardInvoiceServiceTest {
                 Clock.systemUTC());
         // sem fatura do provedor é o caso comum: o cartão pode não ter conector,
         // ou o emissor pode não publicar fatura fechada
-        lenient().when(cardBillRepository.findByAccountIdOrderByClosingDateDesc(any()))
+        lenient().when(cardBillRepository.findNewestFirstByAccountId(any()))
                 .thenReturn(java.util.List.of());
         // sem reserva é o caso comum; os testes do EC-181 sobrescrevem
         lenient().when(reserveService.byReference(any(), any())).thenReturn(Map.of());
@@ -98,7 +98,7 @@ class CardInvoiceServiceTest {
         // O que o emissor fechou: mais do que enxergamos. Na conta do dono a
         // diferença era de R$ 775,67 contra R$ 2.311,49 — compras que o
         // conector não trouxe
-        when(cardBillRepository.findByAccountIdOrderByClosingDateDesc(cartao.getId()))
+        when(cardBillRepository.findNewestFirstByAccountId(cartao.getId()))
                 .thenReturn(java.util.List.of(bill(fechamento, "2311.49", "347.63")));
 
         CardInvoicesResponse.Invoice atual = service.invoices(EMAIL, cartao.getId(), 6).invoices().get(0);
@@ -120,7 +120,7 @@ class CardInvoiceServiceTest {
         transactions(cartao, tx(cartao, "-100.00", fechamento.minusDays(2)));
         // sem fechamento não há por onde casar: cair no ciclo errado seria pior
         // do que não mostrar
-        when(cardBillRepository.findByAccountIdOrderByClosingDateDesc(cartao.getId()))
+        when(cardBillRepository.findNewestFirstByAccountId(cartao.getId()))
                 .thenReturn(java.util.List.of(bill(null, "999.00", "99.00")));
 
         CardInvoicesResponse.Invoice atual = service.invoices(EMAIL, cartao.getId(), 6).invoices().get(0);
@@ -137,7 +137,7 @@ class CardInvoiceServiceTest {
         transactions(cartao, tx(cartao, "-100.00", fechamento.minusDays(2)));
         // a consulta vem em ordem decrescente de fechamento: a primeira é a mais
         // nova, e é ela que o usuário recebeu
-        when(cardBillRepository.findByAccountIdOrderByClosingDateDesc(cartao.getId()))
+        when(cardBillRepository.findNewestFirstByAccountId(cartao.getId()))
                 .thenReturn(java.util.List.of(
                         bill(fechamento, "500.00", "50.00"),
                         bill(fechamento.minusDays(1), "400.00", "40.00")));
@@ -403,7 +403,7 @@ class CardInvoiceServiceTest {
         ignorada.setIgnored(true);
         ignorada.setIgnoredReason(BankTransaction.IgnoredReason.USER);
         transactions(cartao, ignorada);
-        when(cardBillRepository.findByAccountIdOrderByClosingDateDesc(cartao.getId()))
+        when(cardBillRepository.findNewestFirstByAccountId(cartao.getId()))
                 .thenReturn(java.util.List.of(bill(fechamento, "2311.49", "347.63")));
 
         // sumir com o ciclo levava junto a fatura que o emissor fechou — o
@@ -442,7 +442,7 @@ class CardInvoiceServiceTest {
         ConnectorAccount cartao = card(10, 17);
         owned(cartao);
         transactions(cartao);
-        when(cardBillRepository.findByAccountIdOrderByClosingDateDesc(cartao.getId()))
+        when(cardBillRepository.findNewestFirstByAccountId(cartao.getId()))
                 .thenReturn(java.util.List.of(bill(closing(YearMonth.now(ZoneOffset.UTC), 10), "2311.49", "347.63")));
 
         assertThat(service.invoices(EMAIL, cartao.getId(), 6).invoices()).isEmpty();
