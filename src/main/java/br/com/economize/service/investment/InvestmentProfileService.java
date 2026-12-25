@@ -11,7 +11,6 @@ import br.com.economize.repository.InvestmentInterestRepository;
 import br.com.economize.repository.InvestmentPositionRepository;
 import br.com.economize.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
@@ -38,7 +37,6 @@ import java.util.regex.Pattern;
  * notícias entende. Inventar tópico aqui seria prometer ao app um filtro que
  * nenhum feed atende.
  */
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class InvestmentProfileService {

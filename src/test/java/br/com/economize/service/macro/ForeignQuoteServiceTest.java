@@ -110,7 +110,7 @@ class ForeignQuoteServiceTest {
         assertTrue(requests.get(0).headers().getFirst(HttpHeaders.USER_AGENT).startsWith("Mozilla/5.0"),
                 "sem User-Agent de navegador o Yahoo responde 429");
         assertEquals(ForeignQuoteService.YAHOO_SOURCE,
-                snapshotStore.findPayload("data:quote:US:VT", TYPE).orElseThrow().source());
+                snapshotStore.lookupPayload("data:quote:US:VT", TYPE).block().source());
     }
 
     @Test

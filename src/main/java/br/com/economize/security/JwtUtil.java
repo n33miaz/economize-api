@@ -112,21 +112,15 @@ public class JwtUtil {
         }
     }
 
-    /**
-     * E-mail dentro de um desafio de MFA válido, ou {@code null}. Recusa token
-     * de sessão comum: usar a sessão de alguém como desafio deixaria o segundo
-     * passo aceitar quem nunca fez o primeiro.
-     */
-    public String emailFromMfaChallenge(String token) {
-        MfaChallenge challenge = parseMfaChallenge(token);
-        return challenge == null ? null : challenge.email();
-    }
-
     /** O que um desafio de MFA válido carrega: de quem é e em que versão de sessão nasceu. */
     public record MfaChallenge(String email, int sessionVersion) {
     }
 
-    /** Desafio de MFA válido, ou {@code null} — mesmas recusas de {@link #emailFromMfaChallenge}. */
+    /**
+     * Desafio de MFA válido, ou {@code null}. Recusa token de sessão comum:
+     * usar a sessão de alguém como desafio deixaria o segundo passo aceitar
+     * quem nunca fez o primeiro.
+     */
     public MfaChallenge parseMfaChallenge(String token) {
         try {
             Claims claims = extractClaims(token);
@@ -136,10 +130,6 @@ public class JwtUtil {
         } catch (Exception e) {
             return null;
         }
-    }
-
-    public String extractEmail(String token) {
-        return extractClaims(token).getSubject();
     }
 
     /**

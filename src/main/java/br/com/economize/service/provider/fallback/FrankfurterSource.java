@@ -87,10 +87,6 @@ public class FrankfurterSource implements FallbackQuoteSource {
                 .map(root -> parse(root, codes));
     }
 
-    static List<Indicator> parse(JsonNode root) {
-        return parse(root, CODES);
-    }
-
     /**
      * Shape: {@code {"base":"BRL","end_date":"2026-09-04","rates":{"2026-09-03":{"USD":0.197},...}}}.
      * Método puro para o parse ser testável com JSON fixo.

@@ -31,6 +31,7 @@ import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -216,7 +217,7 @@ class BankStatementAccountOriginTest {
                         .externalId("OFX-2").type("CREDIT").amount(new BigDecimal("2500.00"))
                         .description("SALARIO").date(day(2026, 8, 5)).build());
 
-        service.importFromConnector(user, "extrato.ofx", StatementFormat.OFX, doArquivo);
+        service.importFromConnector(user, StatementFormat.OFX, doArquivo, Map.of());
 
         // nulo é o valor CORRETO e permanente aqui: a API o apresenta como
         // "origem não informada", jamais como uma conta adivinhada
@@ -231,10 +232,10 @@ class BankStatementAccountOriginTest {
         emptyWindow();
         UUID cartao = UUID.randomUUID();
 
-        service.importFromConnector(user, "Meu Pluggy", StatementFormat.PLUGGY, List.of(
+        service.importFromConnector(user, StatementFormat.PLUGGY, List.of(
                 ParsedTransaction.builder()
                         .externalId("PLUGGY-c1").type("DEBIT").amount(new BigDecimal("-100.00"))
-                        .description("IFOOD").date(day(2026, 8, 11)).accountId(cartao).build()));
+                        .description("IFOOD").date(day(2026, 8, 11)).accountId(cartao).build()), Map.of());
 
         assertThat(saved()).singleElement()
                 .extracting(BankTransaction::getAccountId).isEqualTo(cartao);
@@ -251,11 +252,11 @@ class BankStatementAccountOriginTest {
         emptyWindow();
         UUID cartao = UUID.randomUUID();
 
-        service.importFromConnector(user, "Meu Pluggy", StatementFormat.PLUGGY, List.of(
+        service.importFromConnector(user, StatementFormat.PLUGGY, List.of(
                 ParsedTransaction.builder()
                         .externalId("PLUGGY-c1").type("CREDIT").amount(new BigDecimal("18.50"))
                         .description("Estorno parcial").date(day(2026, 8, 11)).accountId(cartao)
-                        .refunded(true).build()));
+                        .refunded(true).build()), Map.of());
 
         // toda soma de receita (mensal, por categoria, diária) filtra
         // refunded = false: gravada assim, a linha nunca conta como receita,
@@ -277,10 +278,10 @@ class BankStatementAccountOriginTest {
                         eq(user.getId()), any(OffsetDateTime.class), any(OffsetDateTime.class)))
                 .thenReturn(List.of(semOrigem));
 
-        service.importFromConnector(user, "Meu Pluggy", StatementFormat.PLUGGY, List.of(
+        service.importFromConnector(user, StatementFormat.PLUGGY, List.of(
                 ParsedTransaction.builder()
                         .externalId("PLUGGY-c1").type("DEBIT").amount(new BigDecimal("-100.00"))
-                        .description("IFOOD").date(day(2026, 8, 11)).accountId(cartao).build()));
+                        .description("IFOOD").date(day(2026, 8, 11)).accountId(cartao).build()), Map.of());
 
         // sem isto, "pular duplicata" significaria "o extrato já sincronizado
         // nunca terá origem" e a fatura do usuário abriria vazia
@@ -307,7 +308,7 @@ class BankStatementAccountOriginTest {
                         eq(user.getId()), any(OffsetDateTime.class), any(OffsetDateTime.class)))
                 .thenReturn(jaGravadas);
 
-        service.importFromConnector(user, "Meu Pluggy", StatementFormat.PLUGGY, daSync);
+        service.importFromConnector(user, StatementFormat.PLUGGY, daSync, Map.of());
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<java.util.Collection<UUID>> captor = ArgumentCaptor.forClass(java.util.Collection.class);
@@ -332,10 +333,10 @@ class BankStatementAccountOriginTest {
                         eq(user.getId()), any(OffsetDateTime.class), any(OffsetDateTime.class)))
                 .thenReturn(List.of(doOfx));
 
-        service.importFromConnector(user, "Meu Pluggy", StatementFormat.PLUGGY, List.of(
+        service.importFromConnector(user, StatementFormat.PLUGGY, List.of(
                 ParsedTransaction.builder()
                         .externalId("PLUGGY-c1").type("DEBIT").amount(new BigDecimal("-100.00"))
-                        .description("IFOOD").date(day(2026, 8, 11)).accountId(UUID.randomUUID()).build()));
+                        .description("IFOOD").date(day(2026, 8, 11)).accountId(UUID.randomUUID()).build()), Map.of());
 
         verify(bankTransactionRepository, never()).assignAccount(any(), any(), anyCollection());
     }
@@ -350,10 +351,10 @@ class BankStatementAccountOriginTest {
                         eq(user.getId()), any(OffsetDateTime.class), any(OffsetDateTime.class)))
                 .thenReturn(List.of(jaComOrigem));
 
-        service.importFromConnector(user, "Meu Pluggy", StatementFormat.PLUGGY, List.of(
+        service.importFromConnector(user, StatementFormat.PLUGGY, List.of(
                 ParsedTransaction.builder()
                         .externalId("PLUGGY-c1").type("DEBIT").amount(new BigDecimal("-100.00"))
-                        .description("IFOOD").date(day(2026, 8, 11)).accountId(UUID.randomUUID()).build()));
+                        .description("IFOOD").date(day(2026, 8, 11)).accountId(UUID.randomUUID()).build()), Map.of());
 
         verify(bankTransactionRepository, never()).assignAccount(any(), any(), anyCollection());
     }
@@ -364,8 +365,8 @@ class BankStatementAccountOriginTest {
         UUID bancoB = UUID.randomUUID();
         stored(existing("OFX-1", "PADARIA REAL", "-50.00", DIA, UUID.randomUUID()));
 
-        BankStatementService.ImportResult result = service.importFromConnector(user, "extrato.csv", StatementFormat.CSV,
-                List.of(incoming("CSV-1", "FARMACIA CENTRAL", bancoB)));
+        BankStatementService.ImportResult result = service.importFromConnector(user, StatementFormat.CSV,
+                List.of(incoming("CSV-1", "FARMACIA CENTRAL", bancoB)), Map.of());
 
         assertThat(result.reconciled()).isZero();
         assertThat(saved()).singleElement().extracting(BankTransaction::getAccountId).isEqualTo(bancoB);
@@ -377,8 +378,8 @@ class BankStatementAccountOriginTest {
         UUID conta = UUID.randomUUID();
         stored(existing("OFX-1", "CP 123 FULANO", "-50.00", DIA, conta));
 
-        BankStatementService.ImportResult result = service.importFromConnector(user, "extrato.csv", StatementFormat.CSV,
-                List.of(incoming("CSV-1", "FULANO", conta)));
+        BankStatementService.ImportResult result = service.importFromConnector(user, StatementFormat.CSV,
+                List.of(incoming("CSV-1", "FULANO", conta)), Map.of());
 
         assertThat(result.reconciled()).isEqualTo(1);
         assertThat(saved()).isEmpty();
@@ -390,8 +391,8 @@ class BankStatementAccountOriginTest {
         stored(existing("OFX-1", "PADARIA REAL", "-50.00", DIA, UUID.randomUUID()),
                 existing("OFX-2", "PADARIA REAL", "-50.00", DIA, null));
 
-        BankStatementService.ImportResult result = service.importFromConnector(user, "extrato.csv", StatementFormat.CSV,
-                List.of(incoming("CSV-1", "FULANO", null), incoming("CSV-2", "BELTRANO", null)));
+        BankStatementService.ImportResult result = service.importFromConnector(user, StatementFormat.CSV,
+                List.of(incoming("CSV-1", "FULANO", null), incoming("CSV-2", "BELTRANO", null)), Map.of());
 
         assertThat(result.reconciled()).isEqualTo(2);
         assertThat(saved()).isEmpty();
@@ -404,9 +405,9 @@ class BankStatementAccountOriginTest {
         stored(existing("OFX-1", "PADARIA REAL", "-50.00", DIA, null),
                 existing("OFX-2", "PADARIA REAL", "-50.00", DIA, bancoA));
 
-        BankStatementService.ImportResult result = service.importFromConnector(user, "Meu Pluggy", StatementFormat.PLUGGY,
+        BankStatementService.ImportResult result = service.importFromConnector(user, StatementFormat.PLUGGY,
                 List.of(incoming("PLUGGY-1", "FULANO", bancoA),
-                        incoming("PLUGGY-2", "BELTRANO", UUID.randomUUID())));
+                        incoming("PLUGGY-2", "BELTRANO", UUID.randomUUID())), Map.of());
 
         // gastar a linha sem conta com o banco A deixaria o banco B sem par
         assertThat(result.reconciled()).isEqualTo(2);
@@ -421,9 +422,9 @@ class BankStatementAccountOriginTest {
         stored(existing("OFX-1", "PADARIA REAL", "-50.00", DIA, bancoA),
                 existing("OFX-2", "PADARIA REAL", "-50.00", DIA, bancoB));
 
-        BankStatementService.ImportResult result = service.importFromConnector(user, "Meu Pluggy", StatementFormat.PLUGGY,
+        BankStatementService.ImportResult result = service.importFromConnector(user, StatementFormat.PLUGGY,
                 List.of(incoming("PLUGGY-1", "PADARIA REAL", bancoB),
-                        incoming("PLUGGY-2", "FULANO", bancoA)));
+                        incoming("PLUGGY-2", "FULANO", bancoA)), Map.of());
 
         assertThat(result.reconciled()).isEqualTo(2);
         assertThat(saved()).isEmpty();

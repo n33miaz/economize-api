@@ -14,7 +14,4 @@ public interface CardBillRepository extends JpaRepository<CardBill, UUID> {
 
     /** O par que a re-sincronização usa para ATUALIZAR em vez de duplicar. */
     Optional<CardBill> findByAccountIdAndExternalId(UUID accountId, String externalId);
-
-    /** Todas as faturas das contas dadas, para a tela montar de uma vez só. */
-    List<CardBill> findByAccountIdIn(List<UUID> accountIds);
 }

@@ -93,17 +93,6 @@ public class Indicator {
     }
 
     /**
-     * A variação como veio da fonte, sem o zero que o getter põe no lugar do
-     * nulo. O contrato do /all precisa do zero; o overview do Mercado precisa
-     * distinguir "não variou" de "a fonte não disse" — senão um índice sem
-     * fechamento anterior sairia pintado de +0,00%. Não é getter de
-     * propósito: Jackson não o serializa e o /all continua o mesmo.
-     */
-    public BigDecimal variationOrNull() {
-        return variation != null ? variation.setScale(2, RoundingMode.HALF_UP) : null;
-    }
-
-    /**
      * Cópia marcada como stale. É cópia, e não mutação, porque o original mora
      * no snapshot compartilhado: marcá-lo no lugar contaminaria a mesma
      * instância para todo mundo. Os campos são copiados crus (o getter de

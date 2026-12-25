@@ -29,12 +29,6 @@ public record ConnectionResponse(
 ) {
 
     public static ConnectionResponse of(UUID id, String itemId, Long connectorId, String connectorName,
-                                        OffsetDateTime createdAt, OffsetDateTime lastSyncedAt) {
-        return new ConnectionResponse(id, itemId, connectorId, connectorName, connectorName, createdAt,
-                lastSyncedAt, null, false);
-    }
-
-    public static ConnectionResponse of(UUID id, String itemId, Long connectorId, String connectorName,
                                         OffsetDateTime createdAt, OffsetDateTime lastSyncedAt, String status,
                                         boolean needsAttention) {
         return new ConnectionResponse(id, itemId, connectorId, connectorName, connectorName, createdAt,

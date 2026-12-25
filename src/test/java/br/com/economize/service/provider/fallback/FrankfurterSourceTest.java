@@ -31,7 +31,7 @@ class FrankfurterSourceTest {
     @Test
     @DisplayName("Inverte BRL→X para X→BRL, calcula a variação do dia e data às 16h de Frankfurt")
     void shouldParseLatestDayInverted() throws Exception {
-        List<Indicator> indicators = FrankfurterSource.parse(mapper.readTree(BODY));
+        List<Indicator> indicators = FrankfurterSource.parse(mapper.readTree(BODY), FrankfurterSource.CODES);
 
         assertEquals(8, indicators.size(), "ARS não veio e fica de fora");
         Indicator usd = indicators.get(0);
@@ -56,7 +56,7 @@ class FrankfurterSourceTest {
         String body = """
                 {"base":"BRL","end_date":"2026-09-04","rates":{"2026-09-04":{"USD":0.2}}}
                 """;
-        List<Indicator> indicators = FrankfurterSource.parse(mapper.readTree(body));
+        List<Indicator> indicators = FrankfurterSource.parse(mapper.readTree(body), FrankfurterSource.CODES);
 
         assertEquals(1, indicators.size());
         assertEquals(new BigDecimal("5.0000"), indicators.get(0).getBuy());
@@ -67,8 +67,8 @@ class FrankfurterSourceTest {
     @Test
     @DisplayName("Resposta sem taxas vira lista vazia, não erro")
     void emptyRatesShouldYieldEmptyList() throws Exception {
-        assertTrue(FrankfurterSource.parse(mapper.readTree("{\"rates\":{}}")).isEmpty());
-        assertTrue(FrankfurterSource.parse(mapper.readTree("{}")).isEmpty());
+        assertTrue(FrankfurterSource.parse(mapper.readTree("{\"rates\":{}}"), FrankfurterSource.CODES).isEmpty());
+        assertTrue(FrankfurterSource.parse(mapper.readTree("{}"), FrankfurterSource.CODES).isEmpty());
     }
 
     @Test

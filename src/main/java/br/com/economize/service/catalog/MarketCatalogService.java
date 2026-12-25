@@ -1,6 +1,5 @@
 package br.com.economize.service.catalog;
 
-import br.com.economize.service.LogSafe;
 import br.com.economize.config.MarketCatalogProperties;
 import br.com.economize.dto.Indicator;
 import br.com.economize.dto.catalog.CatalogItem;

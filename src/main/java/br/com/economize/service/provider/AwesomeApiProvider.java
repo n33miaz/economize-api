@@ -84,11 +84,6 @@ public class AwesomeApiProvider implements MarketDataProvider {
     }
 
     @Override
-    public String getProviderName() {
-        return "AwesomeAPI (Currencies)";
-    }
-
-    @Override
     public Mono<List<Indicator>> fetchDefaultIndicators() {
         return Mono.defer(() -> {
             if (!budget.tryAcquire()) {

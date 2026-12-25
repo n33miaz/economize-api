@@ -65,7 +65,7 @@ class PluggyAutoSyncSchedulerTest {
         when(pluggyItemRepository.findUsersWithReadableItems()).thenReturn(List.of(a, b));
         when(syncService.sync(anyString(), anyInt(), anyBoolean())).thenReturn(ok(3));
 
-        PluggyAutoSyncScheduler.Summary s = scheduler(true).runOnce();
+        PluggyAutoSyncScheduler.Summary s = scheduler(true).runOnce(true);
 
         InOrder ordem = inOrder(syncService);
         ordem.verify(syncService).sync("a@x.com", 90, true);
@@ -79,7 +79,7 @@ class PluggyAutoSyncSchedulerTest {
         // a consulta e quem filtra NOT_FOUND / NEEDS_USER_ACTION e quem nao tem item
         when(pluggyItemRepository.findUsersWithReadableItems()).thenReturn(List.of());
 
-        PluggyAutoSyncScheduler.Summary s = scheduler(true).runOnce();
+        PluggyAutoSyncScheduler.Summary s = scheduler(true).runOnce(true);
 
         verifyNoInteractions(syncService);
         assertEquals(new PluggyAutoSyncScheduler.Summary(0, 0, 0, 0), s);
@@ -93,7 +93,7 @@ class PluggyAutoSyncSchedulerTest {
         when(pluggyItemService.envOwnerWithPendingItems()).thenReturn(Optional.of(dono));
         when(syncService.sync("dono@x.com", 90, true)).thenReturn(ok(1));
 
-        assertEquals(new PluggyAutoSyncScheduler.Summary(1, 1, 0, 0), scheduler(true).runOnce());
+        assertEquals(new PluggyAutoSyncScheduler.Summary(1, 1, 0, 0), scheduler(true).runOnce(true));
     }
 
     @Test
@@ -105,7 +105,7 @@ class PluggyAutoSyncSchedulerTest {
         when(pluggyItemService.envOwnerWithPendingItems()).thenReturn(Optional.of(mesmoDono));
         when(syncService.sync("dono@x.com", 90, true)).thenReturn(ok(1));
 
-        assertEquals(new PluggyAutoSyncScheduler.Summary(1, 1, 0, 0), scheduler(true).runOnce());
+        assertEquals(new PluggyAutoSyncScheduler.Summary(1, 1, 0, 0), scheduler(true).runOnce(true));
         verify(syncService).sync("dono@x.com", 90, true);
     }
 
@@ -118,7 +118,7 @@ class PluggyAutoSyncSchedulerTest {
         when(syncService.sync("a@x.com", 90, true)).thenThrow(new ResourceConflictException("em andamento"));
         when(syncService.sync("b@x.com", 90, true)).thenReturn(ok(1));
 
-        PluggyAutoSyncScheduler.Summary s = scheduler(true).runOnce();
+        PluggyAutoSyncScheduler.Summary s = scheduler(true).runOnce(true);
 
         verify(syncService).sync("b@x.com", 90, true);
         assertEquals(new PluggyAutoSyncScheduler.Summary(2, 1, 1, 0), s);
@@ -135,7 +135,7 @@ class PluggyAutoSyncSchedulerTest {
         when(syncService.sync("b@x.com", 90, true)).thenThrow(new IllegalArgumentException("nada a ler"));
         when(syncService.sync("c@x.com", 90, true)).thenReturn(ok(2));
 
-        PluggyAutoSyncScheduler.Summary s = scheduler(true).runOnce();
+        PluggyAutoSyncScheduler.Summary s = scheduler(true).runOnce(true);
 
         verify(syncService).sync("c@x.com", 90, true);
         assertEquals(new PluggyAutoSyncScheduler.Summary(3, 1, 0, 2), s);
@@ -144,7 +144,7 @@ class PluggyAutoSyncSchedulerTest {
     @Test
     @DisplayName("enabled=false nao consulta ninguem nem sincroniza")
     void desligadoNaoRoda() {
-        PluggyAutoSyncScheduler.Summary s = scheduler(false).runOnce();
+        PluggyAutoSyncScheduler.Summary s = scheduler(false).runOnce(true);
 
         verifyNoInteractions(pluggyItemRepository, syncService);
         assertEquals(new PluggyAutoSyncScheduler.Summary(0, 0, 0, 0), s);

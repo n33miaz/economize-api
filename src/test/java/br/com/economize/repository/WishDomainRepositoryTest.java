@@ -112,23 +112,6 @@ class WishDomainRepositoryTest {
     }
 
     @Test
-    @DisplayName("O filtro por status separa quem compete pela sobra do mês")
-    void filtroPorStatus() {
-        desejo(dono, "Moto", "18000", Wish.Status.WISH);
-        desejo(dono, "Casa", "320000", Wish.Status.GOAL);
-        desejo(dono, "Fone", "380", Wish.Status.PURCHASED);
-        desejo(dono, "Antigo", "100", Wish.Status.ARCHIVED);
-
-        List<Wish> vivos = wishRepository.findAllByUserIdAndStatusIn(
-                dono.getId(), List.of(Wish.Status.WISH, Wish.Status.GOAL));
-
-        // Só WISH e GOAL estão em curso: comprado e arquivado voltarem aqui
-        // faria a projeção disputar a sobra com desejo que já acabou
-        assertThat(vivos).extracting(Wish::getName)
-                .containsExactlyInAnyOrder("Moto", "Casa");
-    }
-
-    @Test
     @DisplayName("O desejo nasce com data de criação sem ninguém preencher")
     void desejoNasceComData() {
         Wish moto = desejo(dono, "Moto", "18000", Wish.Status.WISH);

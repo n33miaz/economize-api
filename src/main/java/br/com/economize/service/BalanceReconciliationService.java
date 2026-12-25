@@ -217,10 +217,5 @@ public class BalanceReconciliationService {
     }
 
     public record Report(int accountsChecked, List<Finding> findings) {
-
-        /** Nenhum aviso: as duas fontes contam a mesma história. */
-        public boolean clean() {
-            return findings.isEmpty();
-        }
     }
 }

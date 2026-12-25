@@ -61,14 +61,8 @@ public class TransactionReviewService {
      * ciclo ancorado no dia do salário — a listagem não distingue os dois, e é
      * isso que permite ao app abrir "as transações deste período" a partir da
      * mesma janela que pediu à análise. Janela nula devolve o histórico inteiro.
-     */
-    public List<BankTransaction> listTransactions(String email, AnalysisWindow window,
-                                                  BankTransaction.ReviewStatus status, UUID categoryId) {
-        return listTransactions(email, window, status, categoryId, null);
-    }
-
-    /**
-     * Mesma listagem, podendo recortar por ORIGEM (EC-113) — é ela que responde
+     *
+     * <p>Pode recortar por ORIGEM (EC-113) — é ela que responde
      * "o que eu gastei NO CARTÃO neste mês" sem que o app precise somar nada.
      * {@code accountId} nulo devolve tudo, inclusive os lançamentos sem origem
      * (histórico e upload manual de arquivo).
@@ -110,10 +104,6 @@ public class TransactionReviewService {
                     .toList();
         }
         return bankTransactionRepository.findAllByUserIdAndReviewStatusInOrderByDateDesc(user.getId(), PENDING);
-    }
-
-    public long pendingCount(String email) {
-        return pendingCount(email, List.of());
     }
 
     /** Conta no mesmo recorte de uploads da fila de revisão. */

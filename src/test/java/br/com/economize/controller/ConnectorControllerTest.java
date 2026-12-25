@@ -123,7 +123,7 @@ class ConnectorControllerTest {
     void registerDevolveConexaoNeutra() {
         when(provider.registerItem(EMAIL, ITEM_ID)).thenReturn(ConnectionResponse.of(
                 UUID.randomUUID(), ITEM_ID, 201L, "Banco Inter",
-                OffsetDateTime.parse("2026-08-15T12:00:00Z"), null));
+                OffsetDateTime.parse("2026-08-15T12:00:00Z"), null, null, false));
 
         webTestClient.post()
                 .uri("/api/v1/connectors/items")

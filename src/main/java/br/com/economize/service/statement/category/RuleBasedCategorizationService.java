@@ -303,21 +303,6 @@ public class RuleBasedCategorizationService {
         return Optional.ofNullable(best);
     }
 
-    /** Só a raiz, para quem ainda fala o vocabulário antigo de 12 categorias. */
-    public TransactionCategory categorize(String description, String type) {
-        return match(description)
-                .map(hit -> {
-                    try {
-                        return TransactionCategory.valueOf(hit.parentKey());
-                    } catch (IllegalArgumentException e) {
-                        return TransactionCategory.OTHER;
-                    }
-                })
-                .orElseGet(() -> "CREDIT".equalsIgnoreCase(type)
-                        ? TransactionCategory.INCOME
-                        : TransactionCategory.OTHER);
-    }
-
     /**
      * Exposto para teste (EC-197): cada termo e como ele casa.
      *

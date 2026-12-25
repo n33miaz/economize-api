@@ -117,7 +117,7 @@ class TreasuryServiceTest {
         assertTrue(requests.stream().allMatch(request -> request.headers().getFirst(HttpHeaders.USER_AGENT)
                 .startsWith("Mozilla/5.0")), "as duas fontes recebem User-Agent de navegador");
         assertEquals(TreasuryService.CSV_SOURCE,
-                snapshotStore.findPayload("data:treasury", TYPE).orElseThrow().source());
+                snapshotStore.lookupPayload("data:treasury", TYPE).block().source());
     }
 
     @Test

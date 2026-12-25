@@ -10,7 +10,6 @@ import java.util.UUID;
 @Entity
 @Table(name = "reports")
 @Getter
-@Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder

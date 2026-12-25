@@ -14,7 +14,6 @@ import java.util.UUID;
         @UniqueConstraint(name = "uq_rules_user_pattern", columnNames = {"user_id", "pattern"})
 })
 @Getter
-@Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder

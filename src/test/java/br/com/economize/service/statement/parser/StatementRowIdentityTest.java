@@ -12,7 +12,6 @@ import br.com.economize.service.BankStatementService;
 import br.com.economize.service.ConnectorAccountService;
 import br.com.economize.service.StatementImportWriter;
 import br.com.economize.service.event.DomainEventPublisher;
-import br.com.economize.service.statement.category.AiCategorySuggester;
 import br.com.economize.service.statement.category.CategorizationEngine;
 import br.com.economize.service.statement.category.DescriptionNormalizer;
 import org.apache.poi.ss.usermodel.Row;
@@ -116,7 +115,7 @@ class StatementRowIdentityTest {
         FilePart part = mock(FilePart.class);
         when(part.filename()).thenReturn(nome);
         when(part.content()).thenReturn(Flux.just(new DefaultDataBufferFactory().wrap(conteudo)));
-        return service.processFile(EMAIL, part).block();
+        return service.processFile(EMAIL, part, null).block();
     }
 
     private BankStatementService.ImportResult importarTxt(String conteudo) {

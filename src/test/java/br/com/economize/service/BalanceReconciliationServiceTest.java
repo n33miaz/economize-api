@@ -159,7 +159,7 @@ class BalanceReconciliationServiceTest {
     void quarentaEOitoHorasExatasNaoAvisa() {
         conta("Inter ····2750", new BigDecimal("1200.00"), AGORA.minusHours(48));
 
-        assertThat(conferir().clean()).isTrue();
+        assertThat(conferir().findings()).isEmpty();
     }
 
     @Test
@@ -171,7 +171,7 @@ class BalanceReconciliationServiceTest {
 
         Report relatorio = conferir();
 
-        assertThat(relatorio.clean()).isTrue();
+        assertThat(relatorio.findings()).isEmpty();
         assertThat(relatorio.accountsChecked()).isEqualTo(1);
     }
 
@@ -207,7 +207,7 @@ class BalanceReconciliationServiceTest {
                 AGORA.minusHours(6));
         tx(conta, "0.13", AGORA.minusHours(1));
 
-        assertThat(conferir().clean()).isTrue();
+        assertThat(conferir().findings()).isEmpty();
     }
 
     @Test
@@ -232,7 +232,7 @@ class BalanceReconciliationServiceTest {
         duplicata.setIgnored(true);
         bankTransactionRepository.save(duplicata);
 
-        assertThat(conferir().clean()).isTrue();
+        assertThat(conferir().findings()).isEmpty();
     }
 
     @Test
@@ -246,7 +246,7 @@ class BalanceReconciliationServiceTest {
         Report relatorio = conferir();
 
         // Ela já avisou que parou; cobrar saldo dela seria cobrar de quem avisou
-        assertThat(relatorio.clean()).isTrue();
+        assertThat(relatorio.findings()).isEmpty();
         assertThat(relatorio.accountsChecked()).isEqualTo(1);
     }
 
@@ -255,7 +255,7 @@ class BalanceReconciliationServiceTest {
     void semContas() {
         Report relatorio = conferir();
 
-        assertThat(relatorio.clean()).isTrue();
+        assertThat(relatorio.findings()).isEmpty();
         assertThat(relatorio.accountsChecked()).isZero();
     }
 
@@ -321,7 +321,7 @@ class BalanceReconciliationServiceTest {
         tx(conta, "797.00", AGORA.minusHours(2));
 
         // -3,00 no total: duas linhas grandes, soma abaixo de R$ 5,00
-        assertThat(conferir().clean()).isTrue();
+        assertThat(conferir().findings()).isEmpty();
     }
 
     @Test
@@ -450,7 +450,7 @@ class BalanceReconciliationServiceTest {
 
         Report relatorio = conferir();
 
-        assertThat(relatorio.clean()).isTrue();
+        assertThat(relatorio.findings()).isEmpty();
         assertThat(relatorio.accountsChecked()).isEqualTo(1);
     }
 
@@ -471,7 +471,7 @@ class BalanceReconciliationServiceTest {
 
         Report relatorio = conferir();
 
-        assertThat(relatorio.clean()).isTrue();
+        assertThat(relatorio.findings()).isEmpty();
         assertThat(relatorio.accountsChecked()).isZero();
     }
 

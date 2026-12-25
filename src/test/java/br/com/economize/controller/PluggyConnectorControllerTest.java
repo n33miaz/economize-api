@@ -126,7 +126,7 @@ class PluggyConnectorControllerTest {
     void registerShouldReturnCreated() {
         when(provider.registerItem(EMAIL, ITEM_ID)).thenReturn(ConnectionResponse.of(
                 UUID.randomUUID(), ITEM_ID, 201L, "Banco Inter",
-                OffsetDateTime.parse("2026-08-15T12:00:00Z"), null));
+                OffsetDateTime.parse("2026-08-15T12:00:00Z"), null, null, false));
 
         webTestClient.post()
                 .uri("/api/v1/connectors/pluggy/items")
@@ -196,7 +196,7 @@ class PluggyConnectorControllerTest {
         when(provider.listItems(EMAIL)).thenReturn(List.of(ConnectionResponse.of(
                 UUID.randomUUID(), ITEM_ID, 612L, "Nubank",
                 OffsetDateTime.parse("2026-08-15T12:00:00Z"),
-                OffsetDateTime.parse("2026-08-15T13:00:00Z"))));
+                OffsetDateTime.parse("2026-08-15T13:00:00Z"), null, false)));
 
         webTestClient.get()
                 .uri("/api/v1/connectors/pluggy/items")

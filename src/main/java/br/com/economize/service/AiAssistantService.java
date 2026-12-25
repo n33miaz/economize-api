@@ -67,10 +67,6 @@ public class AiAssistantService {
      */
     static final int CONTEXT_DAYS = 90;
 
-    public Mono<String> askAssistant(String email, String userQuestion) {
-        return askAssistant(email, userQuestion, List.of());
-    }
-
     /**
      * A pergunta com a conversa ate aqui.
      *
@@ -157,11 +153,6 @@ public class AiAssistantService {
      * são R$ 39.216,06 — um número que <b>não existe em nenhuma tela</b>, e
      * que fazia qualquer resposta contradizer o painel por construção.
      */
-    AssistantContext buildFinancialContext(User user,
-            br.com.economize.dto.investment.InvestmentResponses.Summary investmentSummary) {
-        return buildFinancialContext(user, investmentSummary, List.of());
-    }
-
     AssistantContext buildFinancialContext(User user,
             br.com.economize.dto.investment.InvestmentResponses.Summary investmentSummary,
             List<br.com.economize.dto.investment.InvestmentResponses.PositionItem> positions) {
