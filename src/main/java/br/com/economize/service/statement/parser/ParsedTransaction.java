@@ -40,4 +40,9 @@ public class ParsedTransaction {
     // conta antes de puxar as transações, ou o upload, quando o usuário diz a
     // qual conta o arquivo pertence (?accountId=).
     java.util.UUID accountId;
+
+    // Valor e moeda da COMPRA quando ela foi feita em outra moeda: `amount` é o
+    // valor na moeda da conta. Só o conector informa; os parsers deixam nulo.
+    BigDecimal originalAmount;
+    String originalCurrency;
 }

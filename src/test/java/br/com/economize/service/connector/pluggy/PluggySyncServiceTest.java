@@ -19,6 +19,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -62,6 +64,9 @@ class PluggySyncServiceTest {
 
     @Mock
     private ConnectorAccountService accountService;
+
+    @Mock
+    private br.com.economize.repository.BankTransactionRepository bankTransactionRepository;
 
     @InjectMocks
     private PluggySyncService service;
@@ -1246,5 +1251,231 @@ class PluggySyncServiceTest {
         verify(pluggyItemRepository, org.mockito.Mockito.times(1)).saveAll(List.of(ok));
         assertThat(ok.getStatus()).isEqualTo("LOGIN_ERROR");
         assertThat(ok.getLastSyncedAt()).isNull();
+    }
+
+    // ------------------------------------------------- compra em outra moeda
+
+    /** Lançamento em outra moeda; {@code converted} nulo é o campo presente e vazio. */
+    private static Map<String, Object> foreign(String id, String amount, String converted, String description) {
+        Map<String, Object> tx = new java.util.HashMap<>(Map.of("id", id, "amount", amount,
+                "currencyCode", "USD", "date", "2026-08-12", "description", description));
+        tx.put("amountInAccountCurrency", converted);
+        return tx;
+    }
+
+    /** Declara a moeda das duas contas de {@link #stubCardAndBank}. */
+    private void stubAccountsInReais() {
+        when(pluggyClient.accounts("api-key", "item-1")).thenReturn(List.of(
+                Map.of("id", "acc-bank", "type", "BANK", "currencyCode", "BRL"),
+                Map.of("id", "acc-card", "type", "CREDIT", "currencyCode", "BRL")));
+    }
+
+    @Test
+    @DisplayName("compra em outra moeda no cartão entra pelo valor na moeda da conta")
+    void foreignCardPurchaseUsesAccountCurrency() {
+        stubCardAndBank(List.of(foreign("c1", "10.00", "55.00", "LOJA EXEMPLO")), List.of());
+
+        ParsedTransaction compra = byId(syncAndCapture(), "PLUGGY-c1");
+
+        assertThat(compra.getAmount()).isEqualByComparingTo("-55.00");
+        assertThat(compra.getType()).isEqualTo("DEBIT");
+        assertThat(compra.isInternalTransfer()).isFalse();
+    }
+
+    @Test
+    @DisplayName("débito em outra moeda na conta corrente entra pelo valor na moeda da conta")
+    void foreignAccountDebitUsesAccountCurrency() {
+        stubCardAndBank(List.of(), List.of(foreign("b1", "-10.00", "-55.00", "LOJA EXEMPLO")));
+
+        ParsedTransaction debito = byId(syncAndCapture(), "PLUGGY-b1");
+
+        assertThat(debito.getAmount()).isEqualByComparingTo("-55.00");
+        assertThat(debito.getType()).isEqualTo("DEBIT");
+    }
+
+    @Test
+    @DisplayName("estorno em outra moeda entra convertido e segue fora das somas")
+    void foreignCardRefundUsesAccountCurrency() {
+        stubCardAndBank(List.of(foreign("c1", "-10.00", "-55.00", "Estorno de LOJA EXEMPLO")), List.of());
+
+        ParsedTransaction estorno = byId(syncAndCapture(), "PLUGGY-c1");
+
+        assertThat(estorno.getAmount()).isEqualByComparingTo("55.00");
+        assertThat(estorno.getType()).isEqualTo("CREDIT");
+        assertThat(estorno.isRefunded()).isTrue();
+        assertThat(estorno.isInternalTransfer()).isFalse();
+    }
+
+    @Test
+    @DisplayName("valor convertido com sinal contrário não muda o lado: quem decide é o amount")
+    void convertedValueNeverDecidesTheSign() {
+        stubCardAndBank(
+                List.of(foreign("c1", "10.00", "-55.00", "LOJA EXEMPLO"),
+                        foreign("c2", "-10.00", "55.00", "Estorno de LOJA EXEMPLO")),
+                List.of(foreign("b1", "-10.00", "55.00", "LOJA EXEMPLO")));
+
+        List<ParsedTransaction> parsed = syncAndCapture();
+
+        assertThat(byId(parsed, "PLUGGY-c1").getAmount()).isEqualByComparingTo("-55.00");
+        assertThat(byId(parsed, "PLUGGY-c1").getType()).isEqualTo("DEBIT");
+        assertThat(byId(parsed, "PLUGGY-c2").getAmount()).isEqualByComparingTo("55.00");
+        assertThat(byId(parsed, "PLUGGY-c2").getType()).isEqualTo("CREDIT");
+        assertThat(byId(parsed, "PLUGGY-b1").getAmount()).isEqualByComparingTo("-55.00");
+        assertThat(byId(parsed, "PLUGGY-b1").getType()).isEqualTo("DEBIT");
+    }
+
+    @Test
+    @DisplayName("amount zero não tem sinal para emprestar: continua zero")
+    void zeroAmountStaysZero() {
+        stubCardAndBank(List.of(), List.of(foreign("b1", "0.00", "55.00", "LOJA EXEMPLO")));
+
+        assertThat(byId(syncAndCapture(), "PLUGGY-b1").getAmount()).isEqualByComparingTo("0");
+    }
+
+    @Test
+    @DisplayName("o pareamento da fatura usa o valor convertido")
+    void billPaymentPairingUsesTheConvertedValue() {
+        stubCardAndBank(
+                List.of(foreign("c1", "-10.00", "-55.00", "Pagamento de fatura")),
+                List.of(Map.of("id", "b1", "amount", "-55.00", "date", "2026-08-12",
+                        "description", "PAGAMENTO FATURA CARTAO")));
+
+        assertThat(byId(syncAndCapture(), "PLUGGY-b1").isInternalTransfer()).isTrue();
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    @DisplayName("outra moeda sem valor convertido: mantém o amount e avisa uma vez, sem dado do lançamento")
+    void foreignWithoutConvertedValueKeepsAmountAndWarnsOnce(CapturedOutput output) {
+        Map<String, Object> semCampo = foreign("c2", "23.45", null, "LOJA EXEMPLO");
+        semCampo.remove("amountInAccountCurrency");
+        stubCardAndBank(List.of(foreign("c1", "12.34", null, "LOJA EXEMPLO"), semCampo), List.of());
+        stubAccountsInReais();
+
+        List<ParsedTransaction> parsed = syncAndCapture();
+
+        assertThat(byId(parsed, "PLUGGY-c1").getAmount()).isEqualByComparingTo("-12.34");
+        assertThat(byId(parsed, "PLUGGY-c2").getAmount()).isEqualByComparingTo("-23.45");
+        List<String> avisos = output.getAll().lines().filter(l -> l.contains("sem valor convertido")).toList();
+        assertThat(avisos).hasSize(1);
+        assertThat(avisos.get(0)).contains("2 lançamento(s)")
+                .doesNotContain("12.34", "23.45", "LOJA EXEMPLO", "acc-card",
+                        ACCOUNT_IDS.get("acc-card").toString());
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    @DisplayName("valor convertido ilegível: vale o amount, entra no aviso e não derruba a sincronização")
+    void unreadableConvertedValueFallsBackToAmount(CapturedOutput output) {
+        stubCardAndBank(List.of(foreign("c1", "10.00", "n/a", "LOJA EXEMPLO"),
+                foreign("c2", "10.00", "55.00", "LOJA EXEMPLO")), List.of());
+
+        List<ParsedTransaction> parsed = syncAndCapture();
+
+        assertThat(byId(parsed, "PLUGGY-c1").getAmount()).isEqualByComparingTo("-10.00");
+        assertThat(byId(parsed, "PLUGGY-c2").getAmount()).isEqualByComparingTo("-55.00");
+        List<String> avisos = output.getAll().lines().filter(l -> l.contains("sem valor convertido")).toList();
+        assertThat(avisos).hasSize(1);
+        assertThat(avisos.get(0)).contains("1 lançamento(s)").doesNotContain("n/a", "LOJA EXEMPLO");
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    @DisplayName("compra nacional não muda e não gera aviso")
+    void nationalPurchaseIsUnchanged(CapturedOutput output) {
+        Map<String, Object> nacional = foreign("c1", "12.34", null, "LOJA EXEMPLO");
+        nacional.put("currencyCode", "BRL");
+        stubCardAndBank(List.of(nacional), List.of());
+        stubAccountsInReais();
+
+        ParsedTransaction compra = byId(syncAndCapture(), "PLUGGY-c1");
+
+        assertThat(compra.getAmount()).isEqualByComparingTo("-12.34");
+        assertThat(compra.getType()).isEqualTo("DEBIT");
+        assertThat(output.getAll()).doesNotContain("sem valor convertido");
+    }
+
+    @Test
+    @DisplayName("o valor e a moeda originais seguem com o lançamento convertido, com o sinal da carteira")
+    void convertedEntryCarriesItsOriginalAmount() {
+        stubCardAndBank(List.of(foreign("c1", "10.00", "55.00", "LOJA EXEMPLO"),
+                foreign("c2", "-10.00", "55.40", "Estorno de LOJA EXEMPLO")), List.of());
+
+        List<ParsedTransaction> parsed = syncAndCapture();
+
+        assertThat(byId(parsed, "PLUGGY-c1").getOriginalAmount()).isEqualByComparingTo("-10.00");
+        assertThat(byId(parsed, "PLUGGY-c1").getOriginalCurrency()).isEqualTo("USD");
+        assertThat(byId(parsed, "PLUGGY-c2").getOriginalAmount()).isEqualByComparingTo("10.00");
+        assertThat(byId(parsed, "PLUGGY-c2").getOriginalCurrency()).isEqualTo("USD");
+    }
+
+    @Test
+    @DisplayName("sem conversão não há valor original a guardar")
+    void entryWithoutConversionHasNoOriginalAmount() {
+        Map<String, Object> nacional = foreign("c1", "12.34", "12.34", "LOJA EXEMPLO");
+        nacional.put("currencyCode", "BRL");
+        stubCardAndBank(List.of(nacional, foreign("c2", "10.00", null, "LOJA EXEMPLO")), List.of());
+        stubAccountsInReais();
+
+        assertThat(syncAndCapture()).hasSize(2).allSatisfy(tx -> {
+            assertThat(tx.getOriginalAmount()).isNull();
+            assertThat(tx.getOriginalCurrency()).isNull();
+        });
+    }
+
+    @Test
+    @DisplayName("conta sem moeda e valores iguais: não houve conversão, e não há valor original")
+    void equalValuesWithoutAccountCurrencyHaveNoOriginalAmount() {
+        Map<String, Object> nacional = foreign("c1", "12.34", "12.3400", "LOJA EXEMPLO");
+        nacional.put("currencyCode", "BRL");
+        stubCardAndBank(List.of(nacional, foreign("c2", "-12.34", "12.34", "Estorno de LOJA EXEMPLO")), List.of());
+
+        assertThat(syncAndCapture()).hasSize(2).allSatisfy(tx -> {
+            assertThat(tx.getAmount().abs()).isEqualByComparingTo("12.34");
+            assertThat(tx.getOriginalAmount()).isNull();
+            assertThat(tx.getOriginalCurrency()).isNull();
+        });
+    }
+
+    @Test
+    @DisplayName("conta sem moeda e valores diferentes: houve conversão, e o original é guardado")
+    void differentValuesWithoutAccountCurrencyKeepTheOriginalAmount() {
+        stubCardAndBank(List.of(foreign("c1", "10.00", "55.00", "LOJA EXEMPLO")), List.of());
+
+        ParsedTransaction compra = byId(syncAndCapture(), "PLUGGY-c1");
+
+        assertThat(compra.getOriginalAmount()).isEqualByComparingTo("-10.00");
+        assertThat(compra.getOriginalCurrency()).isEqualTo("USD");
+    }
+
+    @Test
+    @DisplayName("conta com moeda declarada: valores iguais em outra moeda ainda guardam o original")
+    void equalValuesInAnotherCurrencyKeepTheOriginalAmount() {
+        stubCardAndBank(List.of(foreign("c1", "10.00", "10.00", "LOJA EXEMPLO")), List.of());
+        stubAccountsInReais();
+
+        assertThat(byId(syncAndCapture(), "PLUGGY-c1").getOriginalCurrency()).isEqualTo("USD");
+    }
+
+    @Test
+    @DisplayName("moeda ilegível não vai para a coluna: sem ela o par não é guardado e a compra entra")
+    void unreadableCurrencyIsNotKept() {
+        Map<String, Object> estranha = foreign("c1", "10.00", "55.00", "LOJA EXEMPLO");
+        estranha.put("currencyCode", "US DOLLAR");
+        stubCardAndBank(List.of(estranha), List.of());
+
+        ParsedTransaction compra = byId(syncAndCapture(), "PLUGGY-c1");
+
+        assertThat(compra.getAmount()).isEqualByComparingTo("-55.00");
+        assertThat(compra.getOriginalAmount()).isNull();
+        assertThat(compra.getOriginalCurrency()).isNull();
+    }
+
+    @Test
+    @DisplayName("o valor convertido é arredondado na leitura para as casas da coluna")
+    void convertedValueIsRoundedToTheScaleOfTheColumn() {
+        stubCardAndBank(List.of(foreign("c1", "10.00", "55.123456", "LOJA EXEMPLO")), List.of());
+
+        assertThat(byId(syncAndCapture(), "PLUGGY-c1").getAmount()).isEqualByComparingTo("-55.1235");
     }
 }

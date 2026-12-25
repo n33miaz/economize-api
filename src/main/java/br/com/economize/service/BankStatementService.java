@@ -449,6 +449,8 @@ public class BankStatementService {
                     // sabe de qual conta puxou. Nulo no upload manual de arquivo,
                     // que não tem conta de provedor.
                     .accountId(tx.getAccountId())
+                    .originalAmount(tx.getOriginalAmount())
+                    .originalCurrency(tx.getOriginalCurrency())
                     .build();
             toSave.add(entity);
             datasTocadas.add(entity.getDate());

@@ -39,6 +39,19 @@ public class BankTransaction {
     @Column(nullable = false, precision = 19, scale = 4)
     private BigDecimal amount;
 
+    /**
+     * Quanto a linha valia na moeda da COMPRA, com o mesmo sinal de
+     * {@link #amount} (V48). Só a compra em outra moeda tem: {@code amount} é o
+     * valor convertido, cada lançamento pela cotação do próprio dia, e é por
+     * este aqui que a compra e a devolução dela se reconhecem.
+     */
+    @Column(name = "original_amount", precision = 19, scale = 4)
+    private BigDecimal originalAmount;
+
+    /** Código ISO da moeda de {@link #originalAmount}. */
+    @Column(name = "original_currency", length = 3)
+    private String originalCurrency;
+
     @Column(length = 255)
     private String description;
 
