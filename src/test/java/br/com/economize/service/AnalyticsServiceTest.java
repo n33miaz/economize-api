@@ -23,6 +23,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -385,6 +386,48 @@ class AnalyticsServiceTest {
                 .thenReturn(Collections.singletonList(new Object[]{null, null}));
 
         assertThat(service.monthsWithData(EMAIL)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Categorias e subcategorias empatadas saem na mesma ordem, venham as somas como vierem")
+    void empatadasNaoTrocamDeLugar() {
+        Category food = systemCategory("Alimentação");
+        Category delivery = subcategoryOf(food, "Delivery");
+        Category market = subcategoryOf(food, "Mercado");
+        Category health = systemCategory("Saúde");
+        Category pets = systemCategory("Pets");
+        Category travel = systemCategory("Viagem");
+        List<Category> catalog = List.of(food, delivery, market, health, pets, travel);
+        // Alimentação, Saúde e "Sem categoria" empatam em 90; dentro da primeira,
+        // as filhas e o "Sem subcategoria" empatam em 30
+        List<BankTransactionRepository.CategoryTotal> current = List.of(
+                new Row(null, "DEBIT", new BigDecimal("-90.00"), 1),
+                new Row(food.getId(), "DEBIT", new BigDecimal("-30.00"), 1),
+                new Row(delivery.getId(), "DEBIT", new BigDecimal("-30.00"), 1),
+                new Row(market.getId(), "DEBIT", new BigDecimal("-30.00"), 1),
+                new Row(health.getId(), "DEBIT", new BigDecimal("-90.00"), 1));
+        // só no mês anterior: as duas empatam em zero no corrente
+        List<BankTransactionRepository.CategoryTotal> previous = List.of(
+                new Row(pets.getId(), "DEBIT", new BigDecimal("-10.00"), 1),
+                new Row(travel.getId(), "DEBIT", new BigDecimal("-20.00"), 1));
+
+        stubMonthly(current, previous, catalog, 0L);
+        MonthlyAnalyticsResponse response = service.analyze(EMAIL, AnalysisWindow.ofMonth(month));
+        stubMonthly(reversed(current), reversed(previous), catalog, 0L);
+        MonthlyAnalyticsResponse opposite = service.analyze(EMAIL, AnalysisWindow.ofMonth(month));
+
+        assertThat(opposite.categories()).isEqualTo(response.categories());
+        assertThat(response.categories()).hasSize(5);
+        // sem id para desempatar, "Sem categoria" fecha o grupo dela
+        assertThat(response.categories().get(2).categoryId()).isNull();
+        assertThat(response.categories()).filteredOn(slice -> food.getId().equals(slice.categoryId()))
+                .singleElement().satisfies(slice -> assertThat(slice.children()).hasSize(3));
+    }
+
+    private static <T> List<T> reversed(List<T> rows) {
+        List<T> copy = new ArrayList<>(rows);
+        Collections.reverse(copy);
+        return copy;
     }
 
     private void stubMonthly(List<BankTransactionRepository.CategoryTotal> currentRows,

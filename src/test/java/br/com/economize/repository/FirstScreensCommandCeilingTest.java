@@ -327,7 +327,7 @@ class FirstScreensCommandCeilingTest {
                 dia(2026, 9 + i % 2, 5).plusMinutes(i), mercado, conta).build(b -> { });
         lancamento(n + "-aplicacao", eu, "Aplicacao CDB " + letra(i), "-" + (500 + i) + ".0000",
                 dia(2026, 10, 9).plusMinutes(i), investimentos, conta).build(b -> { });
-        // No mês também: duas categorias empatadas em zero saem em qualquer ordem
+        // No mês também: empatadas em zero sairiam na ordem do id, que é sorteado a cada execução
         lancamento(n + "-mercado-do-mes", eu, "Feira " + letra(i), "-" + (81 + i) + ".4000",
                 dia(2026, 11, 7).plusMinutes(100 + i), mercado, conta).build(b -> { });
         lancamento(n + "-aplicacao-do-mes", eu, "Aplicacao CDB " + letra(i), "-" + (150 + i) + ".6000",
