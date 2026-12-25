@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTestClient;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -38,6 +39,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * revogado leva 401. Cada teste usa um e-mail próprio porque o banco em memória
  * é compartilhado entre os testes do mesmo contexto.
  */
+@AutoConfigureWebTestClient
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @DisplayName("Revogação de sessões pela versão da sessão")
 class SessionVersionRevocationAuthTest {

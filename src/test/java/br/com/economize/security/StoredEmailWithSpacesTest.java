@@ -6,6 +6,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTestClient;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -24,6 +25,7 @@ import static org.awaitility.Awaitility.await;
  * consulta, token e filtro de verdade. Cada teste usa um e-mail próprio porque
  * o banco em memória é compartilhado entre os testes do mesmo contexto.
  */
+@AutoConfigureWebTestClient
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @DisplayName("Conta gravada com espaço em volta do e-mail")
 class StoredEmailWithSpacesTest {

@@ -1,0 +1,3 @@
+# Since Spring Boot 4 the slice leaves the cache out, and @EnableCaching on the
+# application class needs a CacheManager
+org.springframework.boot.cache.autoconfigure.CacheAutoConfiguration

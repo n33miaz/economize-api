@@ -1,3 +1,3 @@
-org.springframework.boot.env.EnvironmentPostProcessor=\
+org.springframework.boot.EnvironmentPostProcessor=\
 br.com.economize.config.CredentialSanitizer,\
 br.com.economize.config.AiServerKeyFallback

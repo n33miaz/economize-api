@@ -1,10 +1,13 @@
 package br.com.economize.support;
 
+import br.com.economize.config.JsonTreeCodecConfig;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.web.reactive.function.client.ClientRequest;
 import org.springframework.web.reactive.function.client.ClientResponse;
+import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 
@@ -19,6 +22,12 @@ import java.util.function.Function;
  * saiu e o parse do corpo que voltou.
  */
 public final class StubWebClient {
+
+    /** Os mesmos codecs que a aplicação dá ao WebClient. */
+    private static final ExchangeStrategies STRATEGIES = ExchangeStrategies.builder()
+            .codecs(codecs -> JsonTreeCodecConfig.register(codecs, new ObjectMapper()))
+            .build();
+
 
     private StubWebClient() {
     }
@@ -39,21 +48,21 @@ public final class StubWebClient {
     }
 
     public static ClientResponse json(String body) {
-        return ClientResponse.create(HttpStatus.OK)
+        return ClientResponse.create(HttpStatus.OK, STRATEGIES)
                 .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
                 .body(body)
                 .build();
     }
 
     public static ClientResponse text(String contentType, String body) {
-        return ClientResponse.create(HttpStatus.OK)
+        return ClientResponse.create(HttpStatus.OK, STRATEGIES)
                 .header(HttpHeaders.CONTENT_TYPE, contentType)
                 .body(body)
                 .build();
     }
 
     public static ClientResponse status(HttpStatus status, String body) {
-        return ClientResponse.create(status)
+        return ClientResponse.create(status, STRATEGIES)
                 .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
                 .body(body)
                 .build();

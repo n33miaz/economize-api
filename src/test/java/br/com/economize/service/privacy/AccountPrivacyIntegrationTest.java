@@ -21,6 +21,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTestClient;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
@@ -49,6 +50,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * sessão, H2. Cada teste cria os próprios usuários (o banco em memória é
  * compartilhado entre os testes do mesmo contexto).
  */
+@AutoConfigureWebTestClient
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @DisplayName("LGPD: baixar os dados e excluir a conta")
 class AccountPrivacyIntegrationTest {
