@@ -41,14 +41,20 @@ public class AccountDataEraser {
             + OWNED_GROUPS + ") or user_id = :uid";
 
     /**
-     * O aceite de convite marca o convite e depois insere o membro, e essa
-     * inserção trava a linha da casa pela FK. Travar os dois aqui, na MESMA
-     * ordem, faz a contagem de membros esperar o aceite em curso e barra os
-     * seguintes até o commit, sem uma transação travar a outra.
+     * A casa primeiro, os convites dela depois: a mesma ordem de emitir um
+     * convite e de desfazer a casa ({@code FamilyService}). A trava dos convites
+     * faz a contagem de membros esperar o aceite em curso e barra os seguintes
+     * até o commit.
+     *
+     * <p>O aceite anda ao contrário: marca o convite e depois insere o membro,
+     * que referencia a casa pela FK. Por isso a casa é travada com um UPDATE que
+     * não muda nada, e não com {@code for update}: no Postgres ele trava como
+     * {@code for no key update}, que deixa a FK passar, e o aceite em curso
+     * termina. O H2 da suíte não conhece essa cláusula; o UPDATE vale nos dois.
      */
-    private static final List<String> HOUSEHOLD_LOCKS = List.of(
-            "select id from family_invites where group_id in (" + OWNED_GROUPS + ") for update",
-            "select id from family_groups where owner_user_id = :uid for update");
+    private static final String LOCK_HOUSE = "update family_groups set name = name where owner_user_id = :uid";
+    private static final String LOCK_INVITES =
+            "select id from family_invites where group_id in (" + OWNED_GROUPS + ") for update";
 
     /** Tabela + comando, na ordem em que precisam rodar. */
     private record Step(String table, String sql) {
@@ -138,7 +144,8 @@ public class AccountDataEraser {
      * <p>Chamar dentro da transação que apaga: é ela que segura as travas.
      */
     public void requireNoHouseholdToOrphan(UUID userId) {
-        for (String lock : HOUSEHOLD_LOCKS) jdbc.queryForList(lock, params(userId));
+        jdbc.update(LOCK_HOUSE, params(userId));
+        jdbc.queryForList(LOCK_INVITES, params(userId));
         Integer others = jdbc.queryForObject(
                 "select count(*) from family_members m where m.group_id in (" + OWNED_GROUPS + ") "
                         + "and m.user_id <> :uid",

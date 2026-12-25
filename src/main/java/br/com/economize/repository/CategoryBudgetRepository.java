@@ -2,6 +2,7 @@ package br.com.economize.repository;
 
 import br.com.economize.model.CategoryBudget;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -21,5 +22,8 @@ public interface CategoryBudgetRepository extends JpaRepository<CategoryBudget, 
      */
     Optional<CategoryBudget> findByUserIdAndCategoryId(UUID userId, UUID categoryId);
 
-    void deleteByUserIdAndCategoryId(UUID userId, UUID categoryId);
+    /** Um DELETE só: tirar o mesmo teto duas vezes ao mesmo tempo termina nas duas. */
+    @Modifying
+    @Query("delete from CategoryBudget b where b.user.id = :userId and b.categoryId = :categoryId")
+    void deleteByUserIdAndCategoryId(@Param("userId") UUID userId, @Param("categoryId") UUID categoryId);
 }

@@ -47,6 +47,7 @@ public class PasswordService {
     private final PasswordEncoder passwordEncoder;
     private final EmailSender emailSender;
     private final SessionVersionService sessionVersions;
+    private final ExpiredRowsPurge expiredRows;
     private final TransactionTemplate transaction;
     // Onde a recuperação roda, fora da requisição de quem pediu
     private final Scheduler recoveries;
@@ -63,10 +64,11 @@ public class PasswordService {
                            PasswordEncoder passwordEncoder,
                            EmailSender emailSender,
                            SessionVersionService sessionVersions,
+                           ExpiredRowsPurge expiredRows,
                            PlatformTransactionManager transactionManager,
                            @Value("${economize.app.reset-url-base:https://economize-web.onrender.com/reset-password}") String resetUrlBase,
                            @Value("${economize.app.reset-email-interval:2m}") Duration resetEmailInterval) {
-        this(userRepository, tokenRepository, passwordEncoder, emailSender, sessionVersions,
+        this(userRepository, tokenRepository, passwordEncoder, emailSender, sessionVersions, expiredRows,
                 transactionManager, resetUrlBase, resetEmailInterval, Ticker.systemTicker(),
                 Schedulers.boundedElastic());
     }
@@ -77,6 +79,7 @@ public class PasswordService {
                     PasswordEncoder passwordEncoder,
                     EmailSender emailSender,
                     SessionVersionService sessionVersions,
+                    ExpiredRowsPurge expiredRows,
                     PlatformTransactionManager transactionManager,
                     String resetUrlBase,
                     Duration resetEmailInterval,
@@ -87,6 +90,7 @@ public class PasswordService {
         this.passwordEncoder = passwordEncoder;
         this.emailSender = emailSender;
         this.sessionVersions = sessionVersions;
+        this.expiredRows = expiredRows;
         this.transaction = new TransactionTemplate(transactionManager);
         this.recoveries = recoveries;
         this.resetUrlBase = resetUrlBase;
@@ -113,12 +117,16 @@ public class PasswordService {
     private void recover(String email) {
         try {
             userRepository.findForSignIn(email).ifPresentOrElse(this::sendResetLinkOncePerInterval,
-                    // sem dado do usuário no log para não virar canal de enumeração
-                    () -> log.info("Recuperação de senha solicitada para e-mail não cadastrado; resposta neutra"));
+                    PasswordService::logUnknownAccount);
         } catch (RuntimeException e) {
             // Só o tipo: a mensagem do servidor de e-mail pode repetir o destinatário
             log.error("Falha na recuperação de senha ({})", e.getClass().getSimpleName());
         }
+    }
+
+    private static void logUnknownAccount() {
+        // sem dado do usuário no log para não virar canal de enumeração
+        log.info("Recuperação de senha solicitada para e-mail não cadastrado; resposta neutra");
     }
 
     @Transactional
@@ -136,8 +144,12 @@ public class PasswordService {
         user.setMustChangePassword(false);
         userRepository.save(user);
 
-        resetToken.setUsedAt(OffsetDateTime.now());
-        tokenRepository.save(resetToken);
+        // UPDATE condicional, não um set + save: se outro pedido usou, trocou ou
+        // purgou o token depois da leitura acima, a resposta é a de token
+        // inválido e a senha não muda (a exceção desfaz a transação)
+        if (tokenRepository.claim(resetToken.getId(), OffsetDateTime.now()) != 1) {
+            throw new IllegalArgumentException(INVALID_TOKEN_MESSAGE);
+        }
 
         // Quem redefine pelo e-mail costuma estar desconfiado de alguém: todo
         // token emitido com a senha antiga cai aqui, junto com os aparelhos
@@ -189,9 +201,15 @@ public class PasswordService {
         }
         boolean sent = false;
         try {
+            // Antes e fora da transação: a purga tira tokens de outras contas
+            expiredRows.purge(ExpiredRowsPurge.Table.PASSWORD_RESET_TOKENS);
             // A mensagem só sai com o token já confirmado no banco: o link vale
             // desde que chega, e o SMTP não segura a transação
             String token = transaction.execute(status -> issueResetToken(user));
+            if (token == null) {
+                logUnknownAccount();
+                return;
+            }
             emailSender.sendPasswordResetEmail(user.getEmail(), resetUrlBase + "?token=" + token);
             sent = true;
         } finally {
@@ -218,12 +236,15 @@ public class PasswordService {
         });
     }
 
-    /** @return o token em claro, que só existe no link */
+    /**
+     * A conta é travada antes de qualquer token dela, a mesma ordem da exclusão
+     * da conta: as duas ao mesmo tempo vão uma de cada vez.
+     *
+     * @return o token em claro, que só existe no link; nulo se a conta foi
+     *         excluída depois de lida, e aí o pedido é o de um e-mail sem conta
+     */
     private String issueResetToken(User user) {
-        // Purga oportunista: sem job agendado no projeto, é este o momento em que
-        // tokens vencidos (usados inclusive, o TTL já passou) saem da tabela —
-        // sem isso ela cresceria para sempre
-        tokenRepository.deleteByExpiresAtBefore(OffsetDateTime.now());
+        if (tokenRepository.lockOwner(user.getId()).isEmpty()) return null;
 
         // Um token válido por vez: pedir de novo invalida os anteriores não usados
         tokenRepository.deleteByUserIdAndUsedAtIsNull(user.getId());

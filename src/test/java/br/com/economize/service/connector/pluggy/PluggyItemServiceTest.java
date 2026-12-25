@@ -12,9 +12,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.ResponseStatusException;
@@ -28,6 +33,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -309,6 +315,7 @@ class PluggyItemServiceTest {
     void seedFromEnvShouldMigrateOnlyPendingItems() {
         ReflectionTestUtils.setField(service, "itemIdsRaw", "env-1, env-2, env-3");
         ReflectionTestUtils.setField(service, "ownerEmail", EMAIL);
+        stubEnvOwner(EMAIL, List.of(user));
         when(pluggyItemRepository.existsByItemId("env-1")).thenReturn(true);
         when(pluggyItemRepository.existsByItemId("env-2")).thenReturn(false);
         when(pluggyItemRepository.existsByItemId("env-3")).thenReturn(false);
@@ -331,6 +338,7 @@ class PluggyItemServiceTest {
     void seedFromEnvShouldSurviveConcurrentDuplicate() {
         ReflectionTestUtils.setField(service, "itemIdsRaw", "env-1, env-2");
         ReflectionTestUtils.setField(service, "ownerEmail", EMAIL);
+        stubEnvOwner(EMAIL, List.of(user));
         when(pluggyItemRepository.existsByItemId("env-1")).thenReturn(false);
         when(pluggyItemRepository.existsByItemId("env-2")).thenReturn(false);
         when(pluggyClient.item("api-key", "env-1"))
@@ -384,6 +392,83 @@ class PluggyItemServiceTest {
         assertThat(service.envOwnerWithPendingItems()).contains(user);
     }
 
+    @ParameterizedTest(name = "gravado \"{0}\", declarado \"{1}\"")
+    @CsvSource(ignoreLeadingAndTrailingWhitespace = false, value = {
+            "ana@example.com ,ana@example.com",
+            " ana@example.com, ana@example.com ",
+            "ANA@EXAMPLE.COM,ana@example.com",
+            "ana@example.com,ANA@EXAMPLE.COM"
+    })
+    @DisplayName("dono gravado com espaços em volta ou em maiúsculas é escolhido, contado e semeado")
+    void envOwnerIsSeededWhateverTheSpacesAndCapitals(String stored, String declared) {
+        user.setEmail(stored);
+        ReflectionTestUtils.setField(service, "itemIdsRaw", "env-1");
+        ReflectionTestUtils.setField(service, "ownerEmail", declared);
+        when(userRepository.findForSignIn(any())).thenCallRealMethod();
+        when(userRepository.findAllBySimilarEmail(declared.strip())).thenReturn(List.of(user));
+        lenient().when(userRepository.findByEmail(stored)).thenReturn(Optional.of(user));
+        when(pluggyClient.item("api-key", "env-1"))
+                .thenReturn(Map.of("connector", Map.of("id", 612, "name", "Nubank")));
+        when(pluggyItemRepository.saveAndFlush(any(PluggyItem.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        User chosen = service.envOwnerWithPendingItems().orElseThrow();
+        service.seedFromEnv(chosen, "api-key");
+
+        verify(pluggyItemRepository).saveAndFlush(any(PluggyItem.class));
+        assertThat(service.pendingEnvItems(stored)).isEqualTo(1);
+        assertThat(service.hasEnvSeed(stored)).isTrue();
+    }
+
+    @ParameterizedTest(name = "a conta exata vem primeiro na consulta: {0}")
+    @ValueSource(booleans = {true, false})
+    @DisplayName("duas contas antigas de mesmo endereço: só a do endereço exato é a dona")
+    void onlyTheExactAccountIsTheEnvOwner(boolean exactFirst) {
+        User spaced = User.builder().id(UUID.randomUUID()).email(" " + EMAIL + " ").build();
+        ReflectionTestUtils.setField(service, "itemIdsRaw", "env-1");
+        ReflectionTestUtils.setField(service, "ownerEmail", EMAIL);
+        stubEnvOwner(EMAIL, exactFirst ? List.of(user, spaced) : List.of(spaced, user));
+        lenient().when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user));
+        lenient().when(userRepository.findByEmail(spaced.getEmail())).thenReturn(Optional.of(spaced));
+        lenient().when(pluggyClient.item("api-key", "env-1"))
+                .thenReturn(Map.of("connector", Map.of("id", 612, "name", "Nubank")));
+        lenient().when(pluggyItemRepository.saveAndFlush(any(PluggyItem.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
+
+        service.seedFromEnv(spaced, "api-key");
+
+        verify(pluggyItemRepository, never()).saveAndFlush(any());
+        assertThat(service.pendingEnvItems(spaced.getEmail())).isZero();
+        assertThat(service.hasEnvSeed(spaced.getEmail())).isFalse();
+        assertThat(service.envOwnerWithPendingItems()).contains(user);
+
+        service.seedFromEnv(user, "api-key");
+
+        ArgumentCaptor<PluggyItem> seeded = ArgumentCaptor.forClass(PluggyItem.class);
+        verify(pluggyItemRepository).saveAndFlush(seeded.capture());
+        assertThat(seeded.getValue().getUser()).isSameAs(user);
+        assertThat(service.pendingEnvItems(EMAIL)).isEqualTo(1);
+    }
+
+    @ParameterizedTest(name = "contas parecidas: {0}")
+    @ValueSource(ints = {0, 2})
+    @ExtendWith(OutputCaptureExtension.class)
+    @DisplayName("dono sem conta, ou com duas possíveis: ninguém é semeado e o log avisa sem o endereço")
+    void unclearEnvOwnerSeedsNobody(int candidates, CapturedOutput output) {
+        user.setEmail(" " + EMAIL);
+        User other = User.builder().id(UUID.randomUUID()).email(EMAIL + " ").build();
+        ReflectionTestUtils.setField(service, "itemIdsRaw", "env-1, env-2");
+        ReflectionTestUtils.setField(service, "ownerEmail", EMAIL);
+        stubEnvOwner(EMAIL, List.of(user, other).subList(0, candidates));
+
+        service.seedFromEnv(user, "api-key");
+
+        assertThat(output.getAll().lines().filter(line -> line.contains("PLUGGY_OWNER_EMAIL"))).hasSize(1);
+        assertThat(output.getAll()).doesNotContain(EMAIL);
+        assertThat(service.envOwnerWithPendingItems()).isEmpty();
+        verify(pluggyItemRepository, never()).saveAndFlush(any());
+        verifyNoInteractions(pluggyClient);
+    }
+
     @Test
     @DisplayName("sem item pendente, ou sem dono declarado, ninguém é acrescentado")
     void envOwnerWithoutPendingItemsIsNotReturned() {
@@ -411,5 +496,11 @@ class PluggyItemServiceTest {
         assertThat(items).hasSize(1);
         assertThat(items.get(0).connectorName()).isEqualTo("Banco Inter");
         assertThat(items.get(0).itemId()).isEqualTo(ITEM_ID);
+    }
+
+    /** A consulta devolve estas contas; quem escolhe entre elas é o findForSignIn de verdade. */
+    private void stubEnvOwner(String declared, List<User> similar) {
+        lenient().when(userRepository.findForSignIn(declared)).thenCallRealMethod();
+        lenient().when(userRepository.findAllBySimilarEmail(declared)).thenReturn(similar);
     }
 }

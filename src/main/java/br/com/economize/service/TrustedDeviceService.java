@@ -11,6 +11,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -52,6 +53,8 @@ public class TrustedDeviceService {
     private final UserRepository userRepository;
     private final TrustedDeviceRepository deviceRepository;
     private final EmailSender emailSender;
+    private final ExpiredRowsPurge expiredRows;
+    private final TransactionTemplate transaction;
     private final SecureRandom random = new SecureRandom();
 
     /** O que o cliente manda no login, ou nulo. */
@@ -62,9 +65,12 @@ public class TrustedDeviceService {
      * Este aparelho já é conhecido desta conta?
      *
      * <p>Falso para segredo ausente, desconhecido, vencido ou de OUTRA conta —
-     * os quatro são o mesmo do ponto de vista de quem chega: pede o código.
+     * os quatro são o mesmo do ponto de vista de quem chega: pede o código. O
+     * esquecido enquanto a pessoa entra também.
+     *
+     * <p>Sem transação aqui: o UPDATE confirma sozinho, e o envio do aviso não
+     * segura a linha do aparelho.
      */
-    @Transactional
     public boolean isTrusted(User user, DeviceHint hint) {
         if (hint == null || hint.token() == null || hint.token().isBlank()) return false;
         Optional<TrustedDevice> found = deviceRepository.findByTokenHash(sha256(hint.token()));
@@ -77,29 +83,37 @@ public class TrustedDeviceService {
                     user.getId());
             return false;
         }
-        if (device.getExpiresAt().isBefore(OffsetDateTime.now())) return false;
-
-        device.setLastUsedAt(OffsetDateTime.now());
         String ipHash = hint.ip() == null ? null : sha256(hint.ip());
+        // A validade é conferida no próprio UPDATE: vencido, ou esquecido depois
+        // da leitura acima, não há linha a mudar
+        if (deviceRepository.markUsed(device.getId(), ipHash, OffsetDateTime.now()) != 1) return false;
+
         // Endereço novo no aparelho conhecido: avisa, mas NÃO barra. Quem viaja
         // ou troca de operadora não pode ser tratado como invasor
         if (ipHash != null && device.getLastIpHash() != null && !ipHash.equals(device.getLastIpHash())) {
             // limpo de novo: o nome pode ter sido guardado antes da limpeza
             notifyNewLocation(user, cleanLabel(device.getLabel()));
         }
-        device.setLastIpHash(ipHash);
-        deviceRepository.save(device);
         return true;
     }
 
     /**
      * Lembra este aparelho e devolve o segredo — a ÚNICA vez que ele existe
      * fora do aparelho. No banco fica só o hash.
+     *
+     * <p>A purga dos vencidos vem antes, na transação dela: tira aparelhos de
+     * outras contas, e não pode segurá-los enquanto esta espera a própria.
      */
-    @Transactional
     public String remember(User user, String label, String ip) {
-        // Purga oportunista: sem job agendado, é aqui que os vencidos saem
-        deviceRepository.deleteByExpiresAtBefore(OffsetDateTime.now());
+        expiredRows.purge(ExpiredRowsPurge.Table.TRUSTED_DEVICES);
+        return transaction.execute(status -> save(user, label, ip));
+    }
+
+    private String save(User user, String label, String ip) {
+        // A conta antes do aparelho, como na exclusão da conta. Se ela foi
+        // excluída no meio, a resposta é a da conta que não existe
+        deviceRepository.lockOwner(user.getId())
+                .orElseThrow(() -> new IllegalArgumentException("Usuário não encontrado"));
 
         byte[] bytes = new byte[TOKEN_BYTES];
         random.nextBytes(bytes);
@@ -128,9 +142,9 @@ public class TrustedDeviceService {
     @Transactional
     public void forget(String email, UUID deviceId) {
         User user = requireUser(email);
-        TrustedDevice device = deviceRepository.findByIdAndUserId(deviceId, user.getId())
-                .orElseThrow(() -> new ResourceNotFoundException("Aparelho não encontrado"));
-        deviceRepository.delete(device);
+        if (deviceRepository.deleteByIdAndUserId(deviceId, user.getId()) != 1) {
+            throw new ResourceNotFoundException("Aparelho não encontrado");
+        }
     }
 
     /** Esquece todos — o botão de "perdi o celular". */

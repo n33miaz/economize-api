@@ -24,5 +24,8 @@ public interface UserMfaRepository extends JpaRepository<UserMfa, UUID> {
             + "and (m.lastUsedStep is null or m.lastUsedStep < :step)")
     int consumeStepIfNewer(@Param("id") UUID id, @Param("step") long step);
 
-    void deleteByUserId(UUID userId);
+    /** Um DELETE só: desligar duas vezes ao mesmo tempo termina nas duas. */
+    @Modifying
+    @Query("delete from UserMfa m where m.user.id = :userId")
+    void deleteByUserId(@Param("userId") UUID userId);
 }

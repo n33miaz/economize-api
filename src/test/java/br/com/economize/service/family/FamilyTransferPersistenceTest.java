@@ -11,6 +11,7 @@ import br.com.economize.repository.FamilyGroupRepository;
 import br.com.economize.repository.FamilyInviteRepository;
 import br.com.economize.repository.FamilyMemberRepository;
 import br.com.economize.repository.UserRepository;
+import br.com.economize.service.ExpiredRowsPurge;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -39,7 +40,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * nisso. Aqui as entidades vêm do banco, e o carregamento preguiçoso acontece.
  */
 @DataJpaTest
-@Import({FamilyTransferService.class, FamilyService.class})
+@Import({FamilyTransferService.class, FamilyService.class, ExpiredRowsPurge.class})
 // SEM transação de teste: é esta linha que faz o teste valer. Com a transação
 // que o @DataJpaTest abre por padrão, a sessão fica aberta durante o método
 // inteiro e QUALQUER proxy carrega — o serviço passaria mesmo sem abrir a sua

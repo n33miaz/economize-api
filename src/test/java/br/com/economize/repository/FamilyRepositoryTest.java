@@ -430,7 +430,7 @@ class FamilyRepositoryTest {
             em.flush();
             em.clear();
 
-            assertThat(invites.findAllByGroupId(casa.getId()))
+            assertThat(invites.findAll())
                     .extracting(FamilyInvite::getCodeHash)
                     .containsExactly("usado");
         }
