@@ -270,6 +270,61 @@ class RefundUndoTest {
     }
 
     @Test
+    @DisplayName("Quem lê a compra e o crédito depois do desfazer, na mesma transação, vê o que ficou")
+    void leituraDepoisDoDesfazerNaMesmaTransacao() {
+        UUID compra = linha("-55.00", "-10.00", 0);
+        UUID primeiro = linha("55.44", "9.90", 2);
+        passada();
+        UUID segundo = linha("0.56", "0.10", 3);
+        passada();
+        em.clear();
+        // as linhas já estão no contexto de quem chama
+        assertThat(repository.findAllById(List.of(compra, primeiro, segundo))).hasSize(3);
+
+        refundService.release(dono.getId(), List.of(compra, segundo));
+
+        BankTransaction depois = repository.findById(compra).orElseThrow();
+        assertThat(depois.getRefundedAmount()).isEqualByComparingTo("54.45");
+        assertThat(depois.getNetAmount()).isEqualByComparingTo("-0.55");
+        BankTransaction solto = repository.findById(segundo).orElseThrow();
+        assertThat(solto.isRefunded()).isFalse();
+        assertThat(solto.getRefundOfId()).isNull();
+        assertThat(repository.findById(primeiro).orElseThrow().getRefundOfId()).isEqualTo(compra);
+    }
+
+    @Test
+    @DisplayName("Desfeito o estorno inteiro, a compra lida na mesma transação já voltou a contar")
+    void compraInteiraLidaDepoisDoDesfazer() {
+        UUID compra = linha("-55.00", "-10.00", 0);
+        UUID credito = linha("55.40", "10.00", 2);
+        passada();
+        em.clear();
+        assertThat(repository.findById(compra).orElseThrow().isRefunded()).isTrue();
+
+        refundService.release(dono.getId(), List.of(compra, credito));
+
+        assertThat(repository.findById(compra).orElseThrow().isRefunded()).isFalse();
+    }
+
+    @Test
+    @DisplayName("O que quem chama mudou e ainda não gravou sobrevive ao desfazer")
+    void desfazerNaoPerdeMudancaPendente() {
+        UUID compra = linha("-55.00", "-10.00", 0);
+        UUID credito = linha("55.40", "10.00", 2);
+        passada();
+        em.clear();
+        repository.findById(compra).orElseThrow().setDisplayAlias("Apelido");
+        User lido = userRepository.findById(dono.getId()).orElseThrow();
+        lido.setName("Outro nome");
+
+        refundService.release(dono.getId(), List.of(compra, credito));
+
+        assertThat(lida(compra).getDisplayAlias()).isEqualTo("Apelido");
+        assertThat(lida(compra).isRefunded()).isFalse();
+        assertThat(userRepository.findById(dono.getId()).orElseThrow().getName()).isEqualTo("Outro nome");
+    }
+
+    @Test
     @DisplayName("O número de consultas do desfazer não cresce com o número de créditos")
     void consultasNaoCrescemComOsCreditos() {
         assertThat(consultasParaDesfazer(20)).isEqualTo(consultasParaDesfazer(2));

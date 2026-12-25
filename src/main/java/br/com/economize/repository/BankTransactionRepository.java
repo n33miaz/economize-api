@@ -421,6 +421,10 @@ public interface BankTransactionRepository extends JpaRepository<BankTransaction
     // consultas; quem as encadeia, e diz quanto cada crédito devolve de uma
     // compra, é o RefundReconciliationService.release, com a mesma conta da
     // varredura.
+    //
+    // As escritas são em massa e não passam pelas entidades já lidas. Por isso
+    // gravam antes o que quem chama deixou pendente (flush) e esvaziam o
+    // contexto depois (clear): a leitura seguinte vem do banco.
     // ------------------------------------------------------------------
 
     /** As compras para as quais estes créditos apontam. */
@@ -432,7 +436,7 @@ public interface BankTransactionRepository extends JpaRepository<BankTransaction
      * Solta os CRÉDITOS: a marca e o vínculo. Só valor positivo — a compra da
      * mesma lista não é solta por aqui, é recalculada.
      */
-    @Modifying
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Transactional
     @Query("update BankTransaction t set t.refunded = false, t.refundOfId = null "
             + "where t.user.id = :userId and t.id in :ids and t.amount > 0")
@@ -443,40 +447,30 @@ public interface BankTransactionRepository extends JpaRepository<BankTransaction
             + "where t.user.id = :userId and t.id in :ids and t.amount < 0")
     List<BankTransaction> findPurchases(@Param("userId") UUID userId, @Param("ids") Collection<UUID> ids);
 
-    /**
-     * Os créditos ainda marcados e ligados a estas compras. O vínculo vem como
-     * coluna, e não pela entidade: ele muda por UPDATE em massa, e a entidade
-     * que já estivesse no contexto devolveria o de antes.
-     */
-    @Query("select t.refundOfId as purchaseId, t as credit from BankTransaction t "
+    /** Os créditos ainda marcados e ligados a estas compras. */
+    @Query("select t from BankTransaction t "
             + "where t.user.id = :userId and t.refundOfId in :ids and t.refunded = true")
-    List<LinkedRefund> findLinkedRefunds(@Param("userId") UUID userId, @Param("ids") Collection<UUID> ids);
+    List<BankTransaction> findLinkedRefunds(@Param("userId") UUID userId, @Param("ids") Collection<UUID> ids);
 
     /**
      * Compras cujos créditos ligados ainda devolvem tudo: o abate é o valor
      * delas. A marca de estorno inteiro fica como está — o desfazer a mantém
      * ou a solta, nunca a cria.
      */
-    @Modifying
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Transactional
     @Query("update BankTransaction t set t.refundedAmount = abs(t.amount) "
             + "where t.user.id = :userId and t.id in :ids")
     int keepFullyRefunded(@Param("userId") UUID userId, @Param("ids") Collection<UUID> ids);
 
     /** Compras que voltam a contar, pelo líquido deste abate. */
-    @Modifying
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Transactional
     @Query("update BankTransaction t set t.refunded = false, t.refundedAmount = :refundedAmount "
             + "where t.user.id = :userId and t.id in :ids")
     int setPartiallyRefunded(@Param("userId") UUID userId,
                              @Param("ids") Collection<UUID> ids,
                              @Param("refundedAmount") BigDecimal refundedAmount);
-
-    interface LinkedRefund {
-        UUID getPurchaseId();
-
-        BankTransaction getCredit();
-    }
 
     /**
      * Abate um estorno PARCIAL na compra (V40). Soma em vez de atribuir: uma

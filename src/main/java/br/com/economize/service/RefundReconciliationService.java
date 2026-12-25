@@ -386,6 +386,10 @@ public class RefundReconciliationService {
      * crédito sem refazer a compra o deixaria fora das duas contas. As leituras
      * são três, quantos forem os créditos; as escritas, uma por abate diferente.
      *
+     * <p>Cada escrita grava o pendente e esvazia o contexto: quem ler uma destas
+     * linhas depois, na mesma transação, lê o que ficou no banco. A entidade que
+     * quem chama já tinha na mão fica destacada.
+     *
      * @param ids as linhas que a passada tocou — créditos e compras
      */
     @Transactional
@@ -402,9 +406,9 @@ public class RefundReconciliationService {
         List<BankTransaction> compras = bankTransactionRepository.findPurchases(userId, tocadas);
         if (compras.isEmpty()) return;
         Map<UUID, List<BankTransaction>> ligados = new HashMap<>();
-        for (BankTransactionRepository.LinkedRefund ligado : bankTransactionRepository
+        for (BankTransaction credito : bankTransactionRepository
                 .findLinkedRefunds(userId, compras.stream().map(BankTransaction::getId).toList())) {
-            ligados.computeIfAbsent(ligado.getPurchaseId(), k -> new ArrayList<>()).add(ligado.getCredit());
+            ligados.computeIfAbsent(credito.getRefundOfId(), k -> new ArrayList<>()).add(credito);
         }
 
         List<UUID> inteiras = new ArrayList<>();
