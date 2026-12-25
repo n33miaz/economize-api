@@ -1,6 +1,7 @@
 package br.com.economize.service.statement.parser;
 
 import br.com.economize.config.StatementImportProperties;
+import br.com.economize.service.RefundReconciliationService;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVParser;
@@ -23,6 +24,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -43,12 +45,16 @@ import java.util.regex.Pattern;
 @Component
 public class CsvParser implements StatementParserStrategy {
 
-    private static final DateTimeFormatter[] FORMATS = new DateTimeFormatter[]{
-            DateTimeFormatter.ofPattern("dd/MM/yyyy"),
+    private static final DateTimeFormatter DAY_FIRST = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+    private static final DateTimeFormatter MONTH_FIRST = DateTimeFormatter.ofPattern("MM/dd/yyyy");
+
+    /** Na ordem de preferência: o arquivo que cabe nas duas é lido com o dia primeiro. */
+    private static final List<DateTimeFormatter> SLASH_FORMATS = List.of(DAY_FIRST, MONTH_FIRST);
+
+    /** Estes não se confundem com nenhum outro, e valem ao lado de qualquer ordem com barra. */
+    private static final List<DateTimeFormatter> UNAMBIGUOUS_FORMATS = List.of(
             DateTimeFormatter.ofPattern("yyyy-MM-dd"),
-            DateTimeFormatter.ofPattern("dd-MM-yyyy"),
-            DateTimeFormatter.ofPattern("MM/dd/yyyy")
-    };
+            DateTimeFormatter.ofPattern("dd-MM-yyyy"));
 
     private static final int HEADER_SEARCH_LIMIT = 20;
     private static final Pattern ACCENTS = Pattern.compile("\\p{M}+");
@@ -113,12 +119,8 @@ public class CsvParser implements StatementParserStrategy {
                     "CSV sem cabeçalho reconhecível — esperado colunas de Data e Valor");
         }
 
-        List<ParsedTransaction> result = new ArrayList<>();
+        List<Line> rows = new ArrayList<>();
         String body = String.join("\n", lines.subList(header.lineIndex + 1, lines.size()));
-
-        // n-ésima ocorrência do mesmo (data, valor, descrição) dentro do arquivo:
-        // torna o id posicional estável entre exportações de janelas diferentes
-        Map<String, Integer> occurrences = new HashMap<>();
 
         try (CSVParser parser = new CSVParser(new StringReader(body), format(header.delimiter))) {
             Iterator<CSVRecord> records = parser.iterator();
@@ -136,14 +138,47 @@ public class CsvParser implements StatementParserStrategy {
                 }
                 int quote = swallowingQuote(rec, header, lines, firstLine);
                 if (quote >= 0) throw strayQuote(quote + 1);
-                ParsedTransaction tx = mapRow(rec, header, occurrences,
-                        header.lineIndex + 1 + parser.getCurrentLineNumber());
-                if (tx != null) result.add(tx);
+                rows.add(new Line(rec, header.lineIndex + 1 + parser.getCurrentLineNumber()));
             }
         } catch (IOException e) {
             throw new IllegalStateException("Falha ao ler CSV", e);
         }
+
+        DateTimeFormatter slashFormat = slashFormat(rows, header);
+        // n-ésima ocorrência do mesmo (data, valor, descrição) dentro do arquivo:
+        // torna o id posicional estável entre exportações de janelas diferentes
+        Map<String, Integer> occurrences = new HashMap<>();
+        List<ParsedTransaction> result = new ArrayList<>();
+        for (Line row : rows) {
+            ParsedTransaction tx = mapRow(row, header, slashFormat, occurrences);
+            if (tx != null) result.add(tx);
+        }
         return result;
+    }
+
+    /**
+     * A ordem de dia e mês é uma só no arquivo: a primeira que lê todas as
+     * datas dele. Escolhida linha a linha, 03/04 e 03/15 do mesmo mês iam para
+     * meses diferentes. Texto que não é data em formato nenhum (rodapé, total)
+     * não opina: a linha dele é pulada.
+     */
+    private DateTimeFormatter slashFormat(List<Line> rows, HeaderInfo header) {
+        List<Line> dated = rows.stream()
+                .filter(row -> cell(row.rec, header.amountIdx) != null)
+                .filter(row -> {
+                    String raw = cell(row.rec, header.dateIdx);
+                    return raw != null && parseDate(raw) != null;
+                })
+                .toList();
+        for (DateTimeFormatter format : SLASH_FORMATS) {
+            if (dated.stream().allMatch(row -> parseDate(cell(row.rec, header.dateIdx), format) != null)) {
+                return format;
+            }
+        }
+        Line first = dated.stream()
+                .filter(row -> parseDate(cell(row.rec, header.dateIdx), DAY_FIRST) == null)
+                .findFirst().orElseThrow();
+        throw AmountReader.unreadable("a data", cell(first.rec, header.dateIdx), first.number);
     }
 
     /**
@@ -199,18 +234,19 @@ public class CsvParser implements StatementParserStrategy {
                 .build();
     }
 
-    private ParsedTransaction mapRow(CSVRecord rec, HeaderInfo header, Map<String, Integer> occurrences,
-                                     long lineNumber) {
+    private ParsedTransaction mapRow(Line row, HeaderInfo header, DateTimeFormatter slashFormat,
+                                     Map<String, Integer> occurrences) {
+        CSVRecord rec = row.rec;
         String rawDate = cell(rec, header.dateIdx);
         String rawAmount = cell(rec, header.amountIdx);
         if (rawDate == null || rawAmount == null) return null;
 
-        OffsetDateTime date = parseDate(rawDate);
+        OffsetDateTime date = parseDate(rawDate, slashFormat);
         if (date == null) {
             log.warn("Data CSV inválida '{}', ignorando linha", rawDate);
             return null;
         }
-        BigDecimal written = AmountReader.read(rawAmount, lineNumber);
+        BigDecimal written = AmountReader.read(rawAmount, row.number);
         if (written == null) return null;
         BigDecimal value = header.card ? written.negate() : written;
 
@@ -228,8 +264,15 @@ public class CsvParser implements StatementParserStrategy {
 
         String bankId = header.idIdx >= 0 ? cell(rec, header.idIdx) : null;
         // O id usa o valor como está no arquivo: a fatura importada antes de o
-        // sinal ser lido certo é reconhecida, e o reenvio não a duplica
-        String externalId = bankId != null ? bankId : positionalId(date, written, description, occurrences);
+        // sinal ser lido certo é reconhecida, e o reenvio não a duplica. A
+        // data do id também é a da leitura linha a linha, pelo mesmo motivo
+        String externalId = bankId != null ? bankId
+                : positionalId(parseDate(rawDate), written, description, occurrences);
+
+        // A mesma regra da conexão bancária: dinheiro que entra no cartão nunca é
+        // receita. Estorno anunciado é neutro; o resto é o pagamento da fatura
+        boolean cardCredit = header.card && value.signum() > 0;
+        boolean refund = cardCredit && RefundReconciliationService.anunciaEstorno(description);
 
         return ParsedTransaction.builder()
                 .externalId(externalId)
@@ -237,6 +280,8 @@ public class CsvParser implements StatementParserStrategy {
                 .amount(value)
                 .description(description)
                 .date(date)
+                .internalTransfer(cardCredit && !refund)
+                .refunded(refund)
                 .build();
     }
 
@@ -375,15 +420,27 @@ public class CsvParser implements StatementParserStrategy {
         return value == null || value.isBlank() ? null : value.trim();
     }
 
+    /** A data em qualquer formato aceito, com o dia primeiro sempre que couber. */
     private OffsetDateTime parseDate(String raw) {
-        for (DateTimeFormatter fmt : FORMATS) {
-            try {
-                return LocalDate.parse(raw, fmt).atStartOfDay().atOffset(ZoneOffset.UTC);
-            } catch (Exception ignored) {
-                // tenta o próximo formato
-            }
+        OffsetDateTime dayFirst = parseDate(raw, DAY_FIRST);
+        return dayFirst != null ? dayFirst : parseDate(raw, MONTH_FIRST);
+    }
+
+    /** @param slashFormat a ordem de dia e mês das datas com barra */
+    private OffsetDateTime parseDate(String raw, DateTimeFormatter slashFormat) {
+        OffsetDateTime date = tryDate(raw, slashFormat);
+        for (DateTimeFormatter format : UNAMBIGUOUS_FORMATS) {
+            if (date == null) date = tryDate(raw, format);
         }
-        return null;
+        return date;
+    }
+
+    private static OffsetDateTime tryDate(String raw, DateTimeFormatter format) {
+        try {
+            return LocalDate.parse(raw, format).atStartOfDay().atOffset(ZoneOffset.UTC);
+        } catch (DateTimeParseException e) {
+            return null;
+        }
     }
 
     /**
@@ -409,6 +466,10 @@ public class CsvParser implements StatementParserStrategy {
         } catch (IOException e) {
             throw new IllegalStateException("Falha ao ler CSV", e);
         }
+    }
+
+    /** O registro lido e a linha do arquivo onde ele termina, para a mensagem. */
+    private record Line(CSVRecord rec, long number) {
     }
 
     record HeaderInfo(int lineIndex, char delimiter, int columns, int dateIdx, int amountIdx,

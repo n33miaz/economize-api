@@ -21,6 +21,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 /**
  * O parser de planilha (EC-155): a porta de entrada de todo extrato exportado
@@ -177,6 +178,26 @@ class XlsxParserTest {
     }
 
     @Test
+    @DisplayName("Fatura em planilha: pagamento é interno, estorno é neutro, compra é despesa comum")
+    void pagamentoDaFaturaNaoEReceita() throws IOException {
+        assertThat(parser.parse(planilha(
+                new String[] { "date", "title", "amount" },
+                new Object[][] { { "2026-03-05", "CAFE", 8 }, { "2026-03-06", "Estorno CAFE", -8 },
+                        { "2026-03-07", "Pagamento recebido", -500 } })))
+                .extracting(ParsedTransaction::isInternalTransfer, ParsedTransaction::isRefunded)
+                .containsExactly(tuple(false, false), tuple(false, true), tuple(true, false));
+    }
+
+    @Test
+    @DisplayName("Planilha de conta: entrada com os mesmos textos continua entrada comum")
+    void entradaDaContaNaoEMarcada() throws IOException {
+        assertThat(parser.parse(planilha(
+                new String[] { "Data", "Descrição", "Valor" },
+                new Object[][] { { "06/03/2026", "Estorno CAFE", 8 }, { "07/03/2026", "Pagamento recebido", 500 } })))
+                .hasSize(2).noneMatch(tx -> tx.isInternalTransfer() || tx.isRefunded());
+    }
+
+    @Test
     @DisplayName("Fatura em planilha com célula vazia formatada nas pontas do cabeçalho ainda é fatura")
     void faturaComCelulaVaziaNasPontas() throws IOException {
         assertThat(parser.parse(planilha(
@@ -253,9 +274,11 @@ class XlsxParserTest {
     void idDaFaturaNaoMuda() throws IOException {
         assertThat(parser.parse(planilha(
                 new String[] { "date", "title", "amount" },
-                new Object[][] { { "2026-03-05", "CAFE", 8 }, { "2026-03-05", "PADARIA", 8 } })))
+                new Object[][] { { "2026-03-05", "CAFE", 8 }, { "2026-03-05", "PADARIA", 8 },
+                        { "2026-03-06", "Estorno CAFE", -8 }, { "2026-03-07", "Pagamento recebido", -500 } })))
                 .extracting(ParsedTransaction::getExternalId)
-                .containsExactly("XLSX-20260305-8-0-0", "XLSX-20260305-8-0-1");
+                .containsExactly("XLSX-20260305-8-0-0", "XLSX-20260305-8-0-1",
+                        "XLSX-20260306--8-0-0", "XLSX-20260307--500-0-0");
     }
 
     @Test

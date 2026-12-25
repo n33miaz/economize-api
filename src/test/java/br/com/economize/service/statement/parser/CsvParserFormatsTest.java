@@ -15,6 +15,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 /**
  * O CSV como cada banco exporta (EC-155).
@@ -319,6 +320,28 @@ class CsvParserFormatsTest {
                 .containsExactly("DEBIT", "DEBIT", "CREDIT", "CREDIT");
     }
 
+    @Test
+    @DisplayName("Fatura de cartão: pagamento é interno, estorno é neutro, compra é despesa comum")
+    void pagamentoDaFaturaNaoEReceita() {
+        assertThat(ler("""
+                date,title,amount
+                2026-05-01,CAFE,8.00
+                2026-05-03,Estorno CAFE,-8.00
+                2026-05-04,Pagamento recebido,-500.00
+                """)).extracting(ParsedTransaction::isInternalTransfer, ParsedTransaction::isRefunded)
+                .containsExactly(tuple(false, false), tuple(false, true), tuple(true, false));
+    }
+
+    @Test
+    @DisplayName("Extrato de conta: entrada com os mesmos textos continua entrada comum")
+    void entradaDaContaNaoEMarcada() {
+        assertThat(ler("""
+                Data;Descrição;Valor
+                03/05/2026;Estorno CAFE;8,00
+                04/05/2026;Pagamento recebido;500,00
+                """)).hasSize(2).noneMatch(tx -> tx.isInternalTransfer() || tx.isRefunded());
+    }
+
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"date,description,amount", "date,title,amount,balance", "title,date,amount",
             "date;title;amount"})
@@ -368,6 +391,41 @@ class CsvParserFormatsTest {
 
         assertThat(lidas).singleElement()
                 .extracting(ParsedTransaction::getDescription).isEqualTo("BOA");
+    }
+
+    @Test
+    @DisplayName("Mês primeiro: uma data que só cabe assim decide o arquivo inteiro")
+    void mesPrimeiroValeParaOArquivoInteiro() {
+        assertThat(ler("""
+                Date,Description,Amount
+                03/04/2026,CAFE,-8.00
+                03/15/2026,MERCADO,-45.90
+                """)).extracting(tx -> tx.getDate().toLocalDate())
+                .containsExactly(LocalDate.of(2026, 3, 4), LocalDate.of(2026, 3, 15));
+    }
+
+    @Test
+    @DisplayName("Arquivo que cabe nas duas ordens é lido com o dia primeiro")
+    void ordemAmbiguaFicaComODiaPrimeiro() {
+        assertThat(ler("""
+                Date,Description,Amount
+                03/04/2026,CAFE,-8.00
+                05/04/2026,MERCADO,-45.90
+                """)).extracting(tx -> tx.getDate().toLocalDate())
+                .containsExactly(LocalDate.of(2026, 4, 3), LocalDate.of(2026, 4, 5));
+    }
+
+    @Test
+    @DisplayName("Arquivo que não cabe em nenhuma das ordens é recusado e diz a linha")
+    void ordensMisturadasRecusamOArquivo() {
+        assertThatThrownBy(() -> ler("""
+                Date,Description,Amount
+                15/03/2026,CAFE,-8.00
+                03/16/2026,MERCADO,-45.90
+                """))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Linha 3")
+                .hasMessageContaining("a data \"03/16/2026\"");
     }
 
     // ----------------------------------------------------------- os valores
@@ -566,6 +624,18 @@ class CsvParserFormatsTest {
                 """)).extracting(ParsedTransaction::getExternalId).containsExactly(
                         "CSV-20260501-8.00-2e799d-0",
                         "CSV-20260504--500.00-ad488221-0");
+    }
+
+    @Test
+    @DisplayName("Mês primeiro: o id é o de quando a data era lida linha a linha")
+    void idDoMesPrimeiroNaoMuda() {
+        assertThat(ler("""
+                Date,Description,Amount
+                03/04/2026,CAFE,-8.00
+                03/15/2026,CAFE,-8.00
+                """)).extracting(ParsedTransaction::getExternalId).containsExactly(
+                        "CSV-20260403--8.00-2e799d-0",
+                        "CSV-20260315--8.00-2e799d-0");
     }
 
     // -------------------------------------------------------- a codificação
