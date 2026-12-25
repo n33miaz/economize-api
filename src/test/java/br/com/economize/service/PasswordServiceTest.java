@@ -16,6 +16,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.slf4j.LoggerFactory;
@@ -25,6 +26,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionSystemException;
 import org.springframework.transaction.support.AbstractPlatformTransactionManager;
 import org.springframework.transaction.support.DefaultTransactionStatus;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
@@ -45,6 +47,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -77,6 +81,9 @@ class PasswordServiceTest {
     @Mock
     private SessionVersionService sessionVersions;
 
+    @Mock
+    private ExpiredRowsPurge expiredRows;
+
     /** Commit e rollback na ordem em que aconteceram; o commit pode falhar. */
     private final FakeTransactions transactions = new FakeTransactions();
 
@@ -88,11 +95,13 @@ class PasswordServiceTest {
     @BeforeEach
     void setUp() {
         service = serviceOn(Schedulers.immediate());
+        // a conta existe: a trava devolve o próprio id
+        lenient().when(tokenRepository.lockOwner(any())).thenAnswer(inv -> Optional.of(inv.getArgument(0)));
     }
 
     private PasswordService serviceOn(Scheduler recoveries) {
         return new PasswordService(userRepository, tokenRepository, passwordEncoder, emailSender, sessionVersions,
-                transactions, RESET_URL_BASE, INTERVAL, () -> now.get(), recoveries);
+                expiredRows, transactions, RESET_URL_BASE, INTERVAL, () -> now.get(), recoveries);
     }
 
     @Test
@@ -132,6 +141,48 @@ class PasswordServiceTest {
         service.forgotPassword(EMAIL);
 
         verify(tokenRepository).deleteByUserIdAndUsedAtIsNull(user.getId());
+    }
+
+    @Test
+    @DisplayName("forgot-password: a purga antes e fora da transação; nela, a conta, os tokens dela e o novo")
+    void forgotPasswordTakesTheAccountBeforeItsTokens() {
+        when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.of(user));
+        doAnswer(inv -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            return null;
+        }).when(expiredRows).purge(ExpiredRowsPurge.Table.PASSWORD_RESET_TOKENS);
+
+        service.forgotPassword(EMAIL);
+
+        InOrder order = inOrder(expiredRows, tokenRepository, emailSender);
+        order.verify(expiredRows).purge(ExpiredRowsPurge.Table.PASSWORD_RESET_TOKENS);
+        order.verify(tokenRepository).lockOwner(user.getId());
+        order.verify(tokenRepository).deleteByUserIdAndUsedAtIsNull(user.getId());
+        order.verify(tokenRepository).save(any());
+        order.verify(emailSender).sendPasswordResetEmail(eq(EMAIL), anyString());
+    }
+
+    @Test
+    @DisplayName("forgot-password: conta excluída no meio é igual a e-mail inexistente, no log também")
+    void forgotPasswordForAnAccountRemovedMeanwhileIsNeutral() {
+        when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.of(user));
+        lenient().when(tokenRepository.lockOwner(user.getId())).thenReturn(Optional.empty());
+        Logger logger = (Logger) LoggerFactory.getLogger(PasswordService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            service.forgotPassword(EMAIL);
+            when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.empty());
+            service.forgotPassword(EMAIL);
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        assertThat(appender.list).hasSize(2);
+        assertThat(appender.list.get(0).toString()).isEqualTo(appender.list.get(1).toString());
+        verify(tokenRepository, never()).save(any());
+        verifyNoInteractions(emailSender);
     }
 
     @Test
@@ -300,6 +351,7 @@ class PasswordServiceTest {
         when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.of(user));
         service.forgotPassword(EMAIL);
         when(tokenRepository.findByTokenHash(anyString())).thenReturn(Optional.of(validToken()));
+        when(tokenRepository.claim(any(), any())).thenReturn(1);
 
         new TransactionTemplate(transactions)
                 .executeWithoutResult(status -> service.resetPassword("token-valido", "NovaSenha123"));
@@ -316,6 +368,7 @@ class PasswordServiceTest {
         when(userRepository.findForSignIn(EMAIL)).thenReturn(Optional.of(user));
         service.forgotPassword(EMAIL);
         when(tokenRepository.findByTokenHash(anyString())).thenReturn(Optional.of(validToken()));
+        when(tokenRepository.claim(any(), any())).thenReturn(1);
 
         new TransactionTemplate(transactions).executeWithoutResult(status -> {
             service.resetPassword("token-valido", "NovaSenha123");
@@ -371,14 +424,14 @@ class PasswordServiceTest {
                 .build();
         when(tokenRepository.findByTokenHash(PasswordService.sha256Hex(rawToken)))
                 .thenReturn(Optional.of(resetToken));
+        when(tokenRepository.claim(eq(resetToken.getId()), any())).thenReturn(1);
         when(passwordEncoder.encode("NovaSenha123")).thenReturn("$2a$10$novoHash");
 
         service.resetPassword(rawToken, "NovaSenha123");
 
         assertThat(user.getPassword()).isEqualTo("$2a$10$novoHash");
-        assertThat(resetToken.getUsedAt()).isNotNull();
         verify(userRepository).save(user);
-        verify(tokenRepository).save(resetToken);
+        verify(tokenRepository).claim(eq(resetToken.getId()), any());
         // redefinir pelo e-mail derruba as sessões emitidas com a senha antiga
         verify(sessionVersions).revokeAll(user);
     }
