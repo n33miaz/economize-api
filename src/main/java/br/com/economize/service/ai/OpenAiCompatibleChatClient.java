@@ -2,15 +2,19 @@ package br.com.economize.service.ai;
 
 import br.com.economize.dto.ai.ChatTurn;
 import io.netty.channel.ChannelOption;
+import io.netty.channel.ConnectTimeoutException;
 import io.netty.handler.timeout.ReadTimeoutException;
 import io.netty.handler.timeout.WriteTimeoutHandler;
+import io.netty.resolver.AddressResolverGroup;
 import io.netty.resolver.DefaultAddressResolverGroup;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -20,6 +24,7 @@ import reactor.core.publisher.Mono;
 import reactor.netty.http.client.HttpClient;
 import reactor.netty.http.client.PrematureCloseException;
 
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -27,6 +32,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Cliente mínimo do {@code /chat/completions} — o protocolo que Gemini, OpenAI,
@@ -53,19 +59,28 @@ public class OpenAiCompatibleChatClient {
 
     private final WebClient webClient;
     private final WebClient serverWebClient;
+    private final Duration serverConnectTimeout;
 
     /**
      * A chave do servidor tem limites próprios: conectar e ler mais curtos (a
      * leitura conta entre dois pedaços da resposta, não no total) e resposta sem
-     * teto de tamanho.
+     * teto de tamanho. O de conectar vale para a fase inteira, e não para cada
+     * endereço do nome: ver {@link #limitConnectPhase}.
      */
+    @Autowired
     public OpenAiCompatibleChatClient(@Qualifier("aiWebClient") WebClient webClient,
                                       @Value("${spring.http.client.connect-timeout:3s}") Duration connectTimeout,
                                       @Value("${spring.http.client.read-timeout:25s}") Duration readTimeout) {
+        this(webClient, connectTimeout, readTimeout, DefaultAddressResolverGroup.INSTANCE);
+    }
+
+    OpenAiCompatibleChatClient(WebClient webClient, Duration connectTimeout, Duration readTimeout,
+                               AddressResolverGroup<InetSocketAddress> resolver) {
         this.webClient = webClient;
+        this.serverConnectTimeout = connectTimeout;
         this.serverWebClient = webClient.mutate()
                 .clientConnector(new ReactorClientHttpConnector(HttpClient.create()
-                        .resolver(DefaultAddressResolverGroup.INSTANCE)
+                        .resolver(resolver)
                         .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, (int) connectTimeout.toMillis())
                         .responseTimeout(readTimeout)
                         // o mesmo teto da leitura vale para enviar o pedido
@@ -112,15 +127,19 @@ public class OpenAiCompatibleChatClient {
 
         Map<String, Object> body;
         try {
+            AtomicBoolean connected = new AtomicBoolean();
             Mono<Map<String, Object>> call = (target.userOwned() ? webClient : serverWebClient).post()
                     // URI pronta: o endpoint vem inteiro das properties e não
                     // deve ser reinterpretado por template
                     .uri(URI.create(target.endpoint()))
                     .header(HttpHeaders.AUTHORIZATION, "Bearer " + target.apiKey())
                     .bodyValue(payload)
+                    // só roda com a conexão pronta, na hora de escrever o pedido
+                    .httpRequest(request -> connected.set(true))
                     .retrieve()
                     .bodyToMono(new ParameterizedTypeReference<Map<String, Object>>() {
                     });
+            if (!target.userOwned()) call = limitConnectPhase(call, connected, target);
             body = timeout == null ? call.block() : call.block(timeout);
         } catch (Exception e) {
             if (e instanceof WebClientResponseException refusal
@@ -140,6 +159,21 @@ public class OpenAiCompatibleChatClient {
             throw AiProviderException.emptyResponse();
         }
         return content;
+    }
+
+    /**
+     * Encerra a chamada que não conectou dentro do limite. O Reactor Netty dá o
+     * {@code CONNECT_TIMEOUT_MILLIS} inteiro a CADA endereço do nome, e não tem
+     * opção para a soma. Aqui o relógio cobre a resolução do nome, todos os
+     * endereços e o TLS; com a conexão pronta ele não encerra mais nada, e a
+     * resposta lenta fica só com o limite de leitura.
+     */
+    private <T> Mono<T> limitConnectPhase(Mono<T> call, AtomicBoolean connected, AiCallTarget target) {
+        Mono<Long> expired = Mono.delay(serverConnectTimeout)
+                .flatMap(tick -> connected.get() ? Mono.never() : Mono.just(tick));
+        return call.timeout(expired, Mono.error(() -> new WebClientRequestException(
+                new ConnectTimeoutException("connect phase over the limit"),
+                HttpMethod.POST, URI.create(target.endpoint()), new HttpHeaders())));
     }
 
     private static AiProviderException unreachable() {

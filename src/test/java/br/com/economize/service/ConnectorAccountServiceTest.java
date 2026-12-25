@@ -519,6 +519,26 @@ class ConnectorAccountServiceTest {
                 .hasMessageContaining("dono do limite");
     }
 
+    /** O outro lado da corrente: quem já é dono do limite de alguém não vira hóspede. */
+    @Test
+    @DisplayName("cartão de quem outros usam o limite não pode apontar para um terceiro")
+    void declareCreditLimitRecusaDonoDeLimiteAlheio() {
+        UUID id = UUID.randomUUID();
+        UUID terceiroId = UUID.randomUUID();
+        ConnectorAccount cartao = cartaoDe(id);
+        ConnectorAccount virtual = cartaoDe(UUID.randomUUID());
+        virtual.setCreditLimitSharedWith(id);
+        when(accountRepository.findByIdAndUserId(id, user.getId())).thenReturn(Optional.of(cartao));
+        when(accountRepository.findByIdAndUserId(terceiroId, user.getId()))
+                .thenReturn(Optional.of(cartaoDe(terceiroId)));
+        when(accountRepository.findAllByUserIdOrderByNameAsc(user.getId())).thenReturn(List.of(cartao, virtual));
+
+        assertThatThrownBy(() -> service.declareCreditLimit(EMAIL, id, null, terceiroId))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("usam o limite deste");
+        verify(accountRepository, never()).save(any(ConnectorAccount.class));
+    }
+
     private ConnectorAccount cartaoDe(UUID id) {
         return ConnectorAccount.builder()
                 .id(id).user(user).providerAccountId("card-" + id)

@@ -207,7 +207,8 @@ public final class InvestmentResponses {
      * @param kind   APPLY (dinheiro indo para o investimento), REDEEM (voltando),
      *               YIELD (rendimento creditado) ou OTHER (ajuste, IR, estorno)
      * @param amount com o SINAL do extrato: negativo saiu da conta, positivo
-     *               entrou — a mesma convenção da listagem de transações
+     *               entrou — a mesma convenção da listagem de transações. É o
+     *               valor bruto: o estorno parcial abate só os totais
      */
     public record MovementRow(
             UUID transactionId,
@@ -220,7 +221,10 @@ public final class InvestmentResponses {
     ) {
     }
 
-    /** Totais em valor ABSOLUTO por tipo de movimento na janela. */
+    /**
+     * Totais em valor ABSOLUTO por tipo de movimento na janela, já sem os
+     * estornos parciais — podem ser menores que a soma das linhas.
+     */
     public record MovementTotals(BigDecimal applied, BigDecimal redeemed, BigDecimal yield, BigDecimal other) {
     }
 
@@ -229,7 +233,8 @@ public final class InvestmentResponses {
      * de calendário (o mês atual conta como um).
      *
      * @param netInvested aplicado − resgatado na janela: quanto de dinheiro
-     *                    novo foi para os investimentos
+     *                    novo foi para os investimentos, já sem os estornos
+     *                    parciais
      */
     public record Movements(
             int months,

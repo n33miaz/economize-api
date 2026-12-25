@@ -13,8 +13,14 @@ import java.util.UUID;
 
 public interface CardBillRepository extends JpaRepository<CardBill, UUID> {
 
-    /** Da mais recente para a mais antiga — é a ordem em que a tela lê. */
-    List<CardBill> findByAccountIdOrderByClosingDateDesc(UUID accountId);
+    /**
+     * Da mais recente para a mais antiga — é a ordem em que a tela lê.
+     *
+     * <p>Fechamento no mesmo dia: a lida por último vem primeiro. A fatura que
+     * uma fusão trouxe parou no tempo, e a viva segue sincronizando.
+     */
+    @Query("select b from CardBill b where b.accountId = :accountId order by b.closingDate desc, b.syncedAt desc")
+    List<CardBill> findByAccountIdOrderByClosingDateDesc(@Param("accountId") UUID accountId);
 
     /** O par que a re-sincronização usa para ATUALIZAR em vez de duplicar. */
     Optional<CardBill> findByAccountIdAndExternalId(UUID accountId, String externalId);

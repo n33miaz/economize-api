@@ -100,8 +100,10 @@ public class InvestmentController {
     @Operation(summary = "Movimentos de investimento no extrato",
             description = "Lançamentos de bank_transactions lidos como aplicação (APPLY), resgate (REDEEM), rendimento "
                     + "(YIELD) ou ajuste (OTHER), pela categoria Investimentos ou pelo texto. Janela em meses de "
-                    + "calendário, o atual incluído (default 12, máximo 120). amount vem com o sinal do extrato; os "
-                    + "totais vêm em valor absoluto; netInvested = applied − redeemed.")
+                    + "calendário, o atual incluído (default 12, máximo 120). amount é o valor da linha no "
+                    + "extrato, com o sinal dele; os totais vêm em valor absoluto e já sem os estornos parciais, "
+                    + "então podem ser menores que a soma das linhas; netInvested = applied − redeemed, também "
+                    + "líquido.")
     @GetMapping("/movements")
     public Mono<InvestmentResponses.Movements> movements(
             @AuthenticationPrincipal String email,

@@ -6220,7 +6220,7 @@
     },
     "/api/v1/accounts/{accountId}/merge": {
       "post": {
-        "description": "Move TUDO da origem do caminho para `intoAccountId` e apaga a que ficou vazia: lançamentos e reservas de fatura. A que desaparece tem de ser a DESVINCULADA — a ligada é quem continua sincronizando, e o conector a recriaria na próxima leitura. Responde 400 para tipos diferentes, para a mesma conta duas vezes, e quando se tenta apagar a origem ligada.",
+        "description": "Move TUDO da origem do caminho para `intoAccountId` e apaga a que ficou vazia: lançamentos, reservas de fatura, faturas do banco, posições de investimento, o limite de crédito e quem o divide, o cartão da preferência de compra e o compartilhamento com a família. Quando as duas têm reserva ou fatura do mesmo mês, ou limite informado, vale o da conta que fica. A que desaparece tem de ser a DESVINCULADA — a ligada é quem continua sincronizando, e o conector a recriaria na próxima leitura. Responde 400 para tipos diferentes, para a mesma conta duas vezes, e quando se tenta apagar a origem ligada.",
         "operationId": "merge",
         "parameters": [
           {
@@ -9002,7 +9002,7 @@
     },
     "/api/v1/investments/movements": {
       "get": {
-        "description": "Lançamentos de bank_transactions lidos como aplicação (APPLY), resgate (REDEEM), rendimento (YIELD) ou ajuste (OTHER), pela categoria Investimentos ou pelo texto. Janela em meses de calendário, o atual incluído (default 12, máximo 120). amount vem com o sinal do extrato; os totais vêm em valor absoluto; netInvested = applied − redeemed.",
+        "description": "Lançamentos de bank_transactions lidos como aplicação (APPLY), resgate (REDEEM), rendimento (YIELD) ou ajuste (OTHER), pela categoria Investimentos ou pelo texto. Janela em meses de calendário, o atual incluído (default 12, máximo 120). amount é o valor da linha no extrato, com o sinal dele; os totais vêm em valor absoluto e já sem os estornos parciais, então podem ser menores que a soma das linhas; netInvested = applied − redeemed, também líquido.",
         "operationId": "movements",
         "parameters": [
           {
