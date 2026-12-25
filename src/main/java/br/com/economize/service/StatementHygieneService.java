@@ -193,7 +193,7 @@ public class StatementHygieneService {
 
         // Sempre o histórico inteiro, com ou sem janela — ver o cabeçalho
         RefundReconciliationService.Outcome estornos = refundService.sweep(email, false);
-        anota(user, SweepRun.Kind.REFUND, estornos.pairs(), estornos.volume(),
+        anota(user, SweepRun.Kind.REFUND, estornos.pairs() + estornos.partials().size(), estornos.volume(),
                 // Os parciais entram com as duas pontas: o desfazer precisa
                 // achar a COMPRA para zerar o abate (V40), não só o crédito
                 java.util.stream.Stream.concat(

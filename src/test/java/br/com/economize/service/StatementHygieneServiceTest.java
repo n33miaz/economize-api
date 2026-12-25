@@ -226,6 +226,23 @@ class StatementHygieneServiceTest {
     }
 
     @Test
+    @DisplayName("passada que só achou estorno parcial não diz que não achou nada")
+    void estornoParcialContaNoRecado() {
+        UUID compra = UUID.randomUUID();
+        UUID credito = UUID.randomUUID();
+        BigDecimal devolvido = new BigDecimal("30.00");
+        when(refundService.sweep(EMAIL, false)).thenReturn(new RefundReconciliationService.Outcome(
+                2, 0, devolvido, false, List.of(),
+                List.of(new RefundReconciliationService.Partial(compra, credito, devolvido,
+                        new BigDecimal("100.00"), "Compra", "Estorno de Compra", BigDecimal.ZERO))));
+
+        service.runFor(EMAIL);
+
+        verify(watchmanService).record(user, br.com.economize.model.SweepRun.Kind.REFUND,
+                1, devolvido, List.of(compra, credito));
+    }
+
+    @Test
     @DisplayName("Recado que falha nao derruba a faxina — o diario e acessorio")
     void recadoQueFalhaNaoDerruba() {
         org.mockito.Mockito.doThrow(new IllegalStateException("banco fora"))

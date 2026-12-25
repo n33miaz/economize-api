@@ -85,7 +85,7 @@ class InvestmentMovementServiceTest {
      */
     private record Linha(UUID getId, OffsetDateTime getDate, String getType, BigDecimal getAmount,
                          String getDescription, String getDisplayAlias, String getCategory,
-                         UUID getCategoryId, UUID getAccountId)
+                         UUID getCategoryId, UUID getAccountId, BigDecimal getNetAmount)
             implements BankTransactionRepository.StatementLine {
     }
 
@@ -93,7 +93,8 @@ class InvestmentMovementServiceTest {
                                                        String legacy, UUID accountId) {
         BigDecimal amount = new BigDecimal(valor);
         return new Linha(UUID.randomUUID(), OffsetDateTime.now(ZoneOffset.UTC).minusDays(3),
-                amount.signum() < 0 ? "DEBIT" : "CREDIT", amount, descricao, null, legacy, categoryId, accountId);
+                amount.signum() < 0 ? "DEBIT" : "CREDIT", amount, descricao, null, legacy, categoryId, accountId,
+                amount);
     }
 
     @Test
@@ -132,6 +133,37 @@ class InvestmentMovementServiceTest {
         assertThat(aplicacao.accountId()).isEqualTo(CONTA_INTER);
         assertThat(aplicacao.description()).isEqualTo("Aplicação CDB Inter");
         assertThat(m.movements().get(2).institution()).isNull();
+    }
+
+    @Test
+    @DisplayName("aplicação com estorno parcial soma o líquido, e a linha mostra o valor do extrato")
+    void estornoParcialSomaOLiquido() {
+        when(transactionRepository.findStatementLines(
+                eq(user.getId()), any(), any())).thenReturn(List.of(
+                new Linha(UUID.randomUUID(), OffsetDateTime.now(ZoneOffset.UTC).minusDays(3), "DEBIT",
+                        new BigDecimal("-1000.00"), "Aplicação CDB Inter", null, "INVESTMENT", INVESTIMENTOS,
+                        null, new BigDecimal("-700.00"))));
+
+        InvestmentResponses.Movements m = service.movements(EMAIL, 12);
+
+        assertThat(m.totals().applied()).isEqualByComparingTo("700.00");
+        assertThat(m.netInvested()).isEqualByComparingTo("700.00");
+        assertThat(m.movements()).singleElement()
+                .satisfies(linha -> assertThat(linha.amount()).isEqualByComparingTo("-1000.00"));
+    }
+
+    @Test
+    @DisplayName("o perfil lê o texto do banco, e só a tela mostra o apelido")
+    void apelidoNaoAlimentaOPerfil() {
+        when(transactionRepository.findStatementLines(
+                eq(user.getId()), any(), any())).thenReturn(List.of(
+                new Linha(UUID.randomUUID(), OffsetDateTime.now(ZoneOffset.UTC).minusDays(3), "DEBIT",
+                        new BigDecimal("-100.00"), "APLICACAO TESOURO DIRETO", "Reserva", "INVESTMENT",
+                        INVESTIMENTOS, null, new BigDecimal("-100.00"))));
+
+        assertThat(service.normalizedDescriptions(user, 12)).containsExactly("aplicacao tesouro direto");
+        assertThat(service.movements(EMAIL, 12).movements())
+                .extracting(InvestmentResponses.MovementRow::description).containsExactly("Reserva");
     }
 
     @Test
