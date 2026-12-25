@@ -92,6 +92,24 @@ class InvestmentFlowServiceTest {
     }
 
     @Test
+    @DisplayName("Aplicação com estorno parcial soma só o que ficou aplicado")
+    void estornoParcialAbateDoVolume() {
+        BankTransaction aplicacao = tx("-1000.00", "Aplicação Cdb");
+        aplicacao.setRefundedAmount(new BigDecimal("300.00"));
+        when(bankTransactionRepository.findAllByUserIdOrderByDateDesc(user.getId()))
+                .thenReturn(List.of(aplicacao));
+
+        InvestmentFlowService.Outcome resultado = service.sweep(EMAIL, true);
+
+        assertThat(resultado.applied()).isEqualByComparingTo("700.00");
+        assertThat(resultado.redeemed()).isEqualByComparingTo("0");
+        assertThat(resultado.details()).singleElement()
+                .satisfies(linha -> assertThat(linha.amount())
+                        .as("a linha continua com o valor do extrato")
+                        .isEqualByComparingTo("-1000.00"));
+    }
+
+    @Test
     @DisplayName("As três armadilhas do extrato real continuam contando: imposto, IOF e pontos")
     void asTresArmadilhas() {
         // Cada uma fala de investimento e cada uma é dinheiro de verdade

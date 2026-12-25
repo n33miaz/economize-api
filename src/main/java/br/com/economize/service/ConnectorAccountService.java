@@ -223,7 +223,7 @@ public class ConnectorAccountService {
     /**
      * Guarda o limite do cartão informado pelo usuário (V36).
      *
-     * <p>As três recusas aqui existem porque cada uma delas produziria um
+     * <p>As quatro recusas aqui existem porque cada uma delas produziria um
      * número errado na tela de crédito, e número errado de dinheiro é pior do
      * que número nenhum:
      *
@@ -235,6 +235,8 @@ public class ConnectorAccountService {
      *   <li><b>Nem com uma conta que já aponta para outra.</b> Corrente de
      *       ponteiros tornaria a soma dependente da ordem de leitura; um
      *       degrau só é o que o usuário consegue explicar em uma frase.</li>
+     *   <li><b>Nem quando outros já apontam para esta conta.</b> É a mesma
+     *       corrente, montada pela outra ponta.</li>
      * </ul>
      */
     public ConnectorAccount declareCreditLimit(String email, UUID accountId,
@@ -257,6 +259,11 @@ public class ConnectorAccountService {
             if (dono.getCreditLimitSharedWith() != null) {
                 throw new IllegalArgumentException(
                         "Esse cartão já usa o limite de um terceiro; aponte direto para o dono do limite");
+            }
+            if (accountRepository.findAllByUserIdOrderByNameAsc(user.getId()).stream()
+                    .anyMatch(outra -> accountId.equals(outra.getCreditLimitSharedWith()))) {
+                throw new IllegalArgumentException(
+                        "Outros cartões já usam o limite deste; aponte-os antes para o novo dono do limite");
             }
         }
 

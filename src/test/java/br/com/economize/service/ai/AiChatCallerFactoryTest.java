@@ -92,7 +92,8 @@ class AiChatCallerFactoryTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"", "example.test/openai", "/openai", "ftp://example.test/openai", "https://exa mple.test"})
+    @ValueSource(strings = {"", "example.test/openai", "/openai", "ftp://example.test/openai", "https://exa mple.test",
+            "https://"})
     @DisplayName("Server address: a base-url that is not an absolute http(s) address stops the startup")
     void shouldRejectInvalidServerAddressAtStartup(String baseUrl) {
         SecretCipher cipher = new SecretCipher(KEY_1, "k1", "");

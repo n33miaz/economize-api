@@ -20,6 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -217,11 +218,21 @@ public class AccountMergeService {
         accountRepository.moveSharedLimit(userId, origem.getId(), donoDoLimite);
     }
 
-    /** Se {@code accountId} é a origem, ou uma conta que divide o limite dela. */
+    /**
+     * Se {@code accountId} é a origem, ou chega a ela pela corrente de limites.
+     * Uma corrente longa não devia existir, mas pode ter sido gravada antes de a
+     * declaração recusá-la; {@code vistas} encerra a que já dá uma volta.
+     */
     private boolean leadsTo(UUID userId, UUID accountId, UUID sourceId) {
-        return accountId.equals(sourceId) || accountRepository.findByIdAndUserId(accountId, userId)
-                .map(conta -> sourceId.equals(conta.getCreditLimitSharedWith()))
-                .orElse(false);
+        Set<UUID> vistas = new HashSet<>();
+        UUID atual = accountId;
+        while (atual != null && vistas.add(atual)) {
+            if (atual.equals(sourceId)) return true;
+            atual = accountRepository.findByIdAndUserId(atual, userId)
+                    .map(ConnectorAccount::getCreditLimitSharedWith)
+                    .orElse(null);
+        }
+        return false;
     }
 
     /**

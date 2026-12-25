@@ -291,6 +291,10 @@ public class AiProviderProperties {
             throw new IllegalStateException(property
                     + ": precisa ser uma URL absoluta http(s), com o caminho completo do chat completions");
         }
+        if (uri.getHost() == null) {
+            // "https://" sozinho passa por absoluto e falharia em toda chamada
+            throw new IllegalStateException(property + ": a URL está sem o endereço do servidor");
+        }
     }
 
     private static List<String> dedupe(List<String> models) {

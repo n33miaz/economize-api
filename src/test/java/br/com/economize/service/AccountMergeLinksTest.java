@@ -11,6 +11,7 @@ import br.com.economize.model.User;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.boot.test.autoconfigure.orm.jpa.TestEntityManager;
@@ -178,6 +179,40 @@ class AccountMergeLinksTest {
         assertThat(conta(destino).getCreditLimitSharedWith()).isNull();
         assertThat(conta(destino).getCreditLimit()).isEqualByComparingTo("5000.00");
         assertThat(conta(virtual).getCreditLimitSharedWith()).isEqualTo(destino.getId());
+    }
+
+    /** Corrente gravada antes de a declaração recusá-la: destino → meio → virtual → origem. */
+    @Test
+    @DisplayName("destino que chega à origem por uma corrente longa vira o dono do limite")
+    void longChainNeverLoops() {
+        origem.setCreditLimit(new BigDecimal("5000.00"));
+        ConnectorAccount virtual = cartao("Virtual ····9001", null);
+        virtual.setCreditLimitSharedWith(origem.getId());
+        ConnectorAccount meio = cartao("Adicional ····9002", null);
+        meio.setCreditLimitSharedWith(virtual.getId());
+        destino.setCreditLimitSharedWith(meio.getId());
+
+        merge();
+
+        assertThat(conta(destino).getCreditLimitSharedWith()).isNull();
+        assertThat(conta(destino).getCreditLimit()).isEqualByComparingTo("5000.00");
+        assertThat(conta(virtual).getCreditLimitSharedWith()).isEqualTo(destino.getId());
+        assertThat(conta(meio).getCreditLimitSharedWith()).isEqualTo(virtual.getId());
+    }
+
+    @Test
+    @Timeout(value = 20, threadMode = Timeout.ThreadMode.SAME_THREAD)
+    @DisplayName("volta já gravada entre dois cartões não prende a fusão")
+    void existingLoopDoesNotHang() {
+        ConnectorAccount virtual = cartao("Virtual ····9001", null);
+        ConnectorAccount meio = cartao("Adicional ····9002", null);
+        virtual.setCreditLimitSharedWith(meio.getId());
+        meio.setCreditLimitSharedWith(virtual.getId());
+        destino.setCreditLimitSharedWith(meio.getId());
+
+        merge();
+
+        assertThat(conta(destino).getCreditLimitSharedWith()).isEqualTo(meio.getId());
     }
 
     // ------------------------------------------------- faturas do banco

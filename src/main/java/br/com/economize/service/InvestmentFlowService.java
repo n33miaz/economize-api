@@ -155,13 +155,14 @@ public class InvestmentFlowService {
             if (!tx.countsInTotals()) continue;
             if (!ehMovimentoDeInvestimento(tx.getDescription())) continue;
             marcar.add(tx.getId());
-            BigDecimal valor = tx.getAmount();
+            // O que sai das somas é o líquido: o estorno parcial já abateu a linha
+            BigDecimal valor = tx.getNetAmount();
             if (valor.signum() < 0) {
                 aplicado = aplicado.add(valor.abs());
             } else {
                 resgatado = resgatado.add(valor);
             }
-            detalhes.add(new Move(tx.getId(), valor, tx.getDate().toLocalDate().toString(),
+            detalhes.add(new Move(tx.getId(), tx.getAmount(), tx.getDate().toLocalDate().toString(),
                     tx.getDescription()));
         }
 
@@ -191,15 +192,16 @@ public class InvestmentFlowService {
         return MOVIMENTO_DE_INVESTIMENTO.stream().anyMatch(marca -> cercado.contains(" " + marca + " "));
     }
 
-    /** Uma linha marcada: quanto, quando e o que o extrato dizia. */
+    /** Uma linha marcada, como está no extrato: valor bruto, data e descrição. */
     public record Move(UUID transactionId, BigDecimal amount, String date, String description) {
     }
 
     /**
      * @param scanned   quantas linhas foram examinadas
      * @param marked    quantas saíram das somas de gasto e de renda
-     * @param applied   soma do que saiu da conta rumo ao investimento
-     * @param redeemed  soma do que voltou do investimento para a conta
+     * @param applied   soma do que saiu da conta rumo ao investimento, já sem
+     *                  os estornos parciais
+     * @param redeemed  soma do que voltou do investimento para a conta, idem
      * @param dryRun    true = nada foi gravado
      * @param details   as linhas, para o dono conferir antes de confirmar
      */

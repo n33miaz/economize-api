@@ -128,7 +128,10 @@ public class AccountController {
 
     @Operation(summary = "Juntar duas origens que são a mesma conta",
             description = "Move TUDO da origem do caminho para `intoAccountId` e apaga a que ficou vazia: "
-                    + "lançamentos e reservas de fatura. A que desaparece tem de ser a DESVINCULADA — a "
+                    + "lançamentos, reservas de fatura, faturas do banco, posições de investimento, o limite "
+                    + "de crédito e quem o divide, o cartão da preferência de compra e o compartilhamento com "
+                    + "a família. Quando as duas têm reserva ou fatura do mesmo mês, ou limite informado, vale "
+                    + "o da conta que fica. A que desaparece tem de ser a DESVINCULADA — a "
                     + "ligada é quem continua sincronizando, e o conector a recriaria na próxima leitura. "
                     + "Responde 400 para tipos diferentes, para a mesma conta duas vezes, e quando se "
                     + "tenta apagar a origem ligada.")
