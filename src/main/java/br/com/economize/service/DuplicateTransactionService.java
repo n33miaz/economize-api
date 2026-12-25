@@ -13,6 +13,10 @@ import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Set;
@@ -31,14 +35,21 @@ import java.util.UUID;
  *   <li><b>Valor idêntico</b>, com sinal — não "parecido".</li>
  *   <li><b>Até um dia de diferença</b>: as duas fontes carimbam a data de forma
  *       diferente (o banco usa a data de lançamento, o arquivo a de efetivação).</li>
- *   <li><b>Um lado tem conta de origem e o outro não.</b> Este é o discriminante
- *       que separa duplicata de coincidência: quem tem {@code accountId} veio da
- *       conexão bancária, quem não tem veio de arquivo importado. Dois Pix de
- *       R$ 125 no mesmo dia para pessoas diferentes vêm os DOIS da mesma fonte,
- *       e por isso não casam aqui.</li>
+ *   <li><b>Um lado veio da conexão bancária e o outro não</b>, pelo que a
+ *       importação gravou ({@link BankTransaction#importSource()}) e não por ter
+ *       conta: o arquivo também ganha conta quando a pessoa diz de qual ele é.
+ *       Dois Pix de R$ 125 no mesmo dia para pessoas diferentes, vindos os DOIS
+ *       da mesma fonte, não casam aqui.</li>
+ *   <li><b>Nunca entre duas contas conhecidas e diferentes.</b></li>
+ *   <li><b>A descrição fala do mesmo fato</b> — ver {@link #falamDoMesmo}. O
+ *       arquivo pode ser de outro banco, ou de dias que a conexão não cobre, e
+ *       aí a origem diferente sozinha não prova nada.</li>
  * </ul>
  *
- * <p><b>Qual lado sobrevive:</b> o que tem conta de origem. Ele carrega a
+ * <p><b>Na dúvida ficam as duas linhas:</b> a que sobra aparece no extrato e sai
+ * com um toque; a despesa que some do total ninguém vê.
+ *
+ * <p><b>Qual lado sobrevive:</b> o que veio da conexão. Ele carrega a
  * instituição, alimenta a tela de Cartões e o compartilhamento por conta na
  * Casa; a linha do arquivo é a mesma informação sem essa dimensão.
  *
@@ -68,6 +79,25 @@ public class DuplicateTransactionService {
 
     /** Ver {@link #falamDoMesmo}: duas palavras de três letras ou mais. */
     private static final int MIN_PALAVRAS_EM_COMUM = 2;
+
+    /**
+     * Palavras que dizem COMO o dinheiro andou, e não com quem. Contam para
+     * {@link #MIN_PALAVRAS_EM_COMUM}, mas não bastam sozinhas. Escritas como
+     * {@link CounterpartyMatcher#normalize} as devolve: minúsculas, sem acento.
+     */
+    private static final Set<String> PALAVRAS_GENERICAS = Set.of(
+            "pix", "ted", "doc", "transferencia", "pagamento", "compra",
+            "debito", "credito", "cartao",
+            "enviado", "enviada", "recebido", "recebida", "transferido", "transferida",
+            "efetuado", "efetuada", "realizado", "realizada",
+            "para", "pelo", "pela", "por", "com", "via");
+
+    /**
+     * Margem de leitura da varredura na janela: a linha importada está em D, a
+     * conexão que serve a ela em D±1, e a cópia que essa conexão já descartou
+     * em D±2. Sem ler esta última, a conexão pareceria livre.
+     */
+    private static final long MARGEM_LEITURA_DIAS = 2 * JANELA_DIAS;
 
     private final BankTransactionRepository bankTransactionRepository;
     private final UserRepository userRepository;
@@ -99,11 +129,10 @@ public class DuplicateTransactionService {
      * A mesma varredura, só sobre o que uma importação trouxe e os candidatos
      * a par em volta.
      *
-     * <p><b>Margem: {@link #JANELA_DIAS} de cada lado</b> — a distância que a
-     * própria regra admite entre as duas pontas. A outra ponta de uma linha
-     * importada no dia D só pode estar em D−1, D ou D+1, então o recorte
-     * [primeiro dia importado − 1, último + 1] contém todo par possível de
-     * toda linha importada.
+     * <p><b>Margem: {@link #MARGEM_LEITURA_DIAS} de cada lado.</b> A outra
+     * ponta de uma linha importada no dia D só pode estar em D−1, D ou D+1, e
+     * a cópia que essa ponta já descartou, em D−2 a D+2. O recorte contém todo
+     * par possível de toda linha importada e o que diz se ele ainda está livre.
      *
      * <p><b>Do que a igualdade com a varredura total depende</b>, dito às
      * claras porque o pareamento é guloso (cada linha da conexão fica com a
@@ -114,9 +143,11 @@ public class DuplicateTransactionService {
      * e quem disputa uma linha importada também está. A ordem de leitura
      * (data decrescente) é a mesma da total.
      *
-     * <p>Uma varredura só não garante essa condição: o lado da conexão nunca
-     * é marcado e volta a ser candidato na passada seguinte (é o caso que
-     * {@link #falamDoMesmo} descreve). E ela deixa de valer quando a faxina
+     * <p>O lado da conexão nunca é marcado, e quem impede que ele descarte
+     * outra linha na passada seguinte é {@link #conexoesLivres}. Quando o mesmo
+     * valor se repete todo dia no mesmo lugar, a borda do recorte corta essa
+     * sequência, e a conta de quem já foi gasto pode sair diferente da total.
+     * A condição também deixa de valer quando a faxina
      * anterior falhou, quando a pessoa desfez uma marca antiga pela tela ou
      * quando uma linha antiga ganhou conta de origem fora de uma importação.
      * Nesses casos o que ficou para trás fora do recorte não é repescado pela
@@ -132,7 +163,8 @@ public class DuplicateTransactionService {
                 ? bankTransactionRepository.findAllByUserIdOrderByDateDesc(user.getId())
                 : bankTransactionRepository
                         .findAllByUserIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(
-                                user.getId(), janela.from(JANELA_DIAS), janela.until(JANELA_DIAS));
+                                user.getId(), janela.from(MARGEM_LEITURA_DIAS),
+                                janela.until(MARGEM_LEITURA_DIAS));
 
         // Agrupa por valor exato: só quem tem o mesmo valor pode ser par, e isso
         // reduz a comparação de N² para a soma dos quadrados de grupos pequenos.
@@ -143,28 +175,34 @@ public class DuplicateTransactionService {
         // um cairia no seu próprio balde — justamente os dois lados que este
         // serviço existe para juntar.
         Map<BigDecimal, List<BankTransaction>> porValor = new LinkedHashMap<>();
+        Map<BigDecimal, List<BankTransaction>> descartadasPorValor = new HashMap<>();
         for (BankTransaction tx : all) {
-            if (tx.isIgnored()) continue;
-            porValor.computeIfAbsent(tx.getAmount().stripTrailingZeros(), k -> new ArrayList<>()).add(tx);
+            Map<BigDecimal, List<BankTransaction>> destino = porValor;
+            if (tx.isIgnored()) {
+                if (tx.getIgnoredReason() != BankTransaction.IgnoredReason.DUPLICATE) continue;
+                destino = descartadasPorValor;
+            }
+            destino.computeIfAbsent(tx.getAmount().stripTrailingZeros(), k -> new ArrayList<>()).add(tx);
         }
 
         List<Pair> pares = new ArrayList<>();
         List<UUID> marcar = new ArrayList<>();
-        for (List<BankTransaction> mesmoValor : porValor.values()) {
+        for (Map.Entry<BigDecimal, List<BankTransaction>> grupo : porValor.entrySet()) {
+            List<BankTransaction> mesmoValor = grupo.getValue();
             if (mesmoValor.size() < 2) continue;
-            List<BankTransaction> comConta = mesmoValor.stream()
-                    .filter(t -> t.getAccountId() != null).toList();
             // Só o lado do arquivo é marcado, então só nele a decisão da pessoa
             // tira a linha do pareamento: a que ela trouxe de volta não é cópia
-            List<BankTransaction> semConta = new ArrayList<>(mesmoValor.stream()
-                    .filter(t -> t.getAccountId() == null && t.getIgnoredDecidedAt() == null).toList());
+            List<BankTransaction> doArquivo = new ArrayList<>(mesmoValor.stream()
+                    .filter(t -> !veioDaConexao(t) && t.getIgnoredDecidedAt() == null).toList());
+            if (doArquivo.isEmpty()) continue;
+            List<BankTransaction> daConexao = conexoesLivres(
+                    mesmoValor.stream().filter(this::veioDaConexao).toList(),
+                    descartadasPorValor.getOrDefault(grupo.getKey(), List.of()));
 
-            for (BankTransaction conector : comConta) {
+            for (BankTransaction conector : daConexao) {
                 BankTransaction par = null;
-                for (BankTransaction arquivo : semConta) {
-                    long dias = Math.abs(ChronoUnit.DAYS.between(
-                            conector.getDate().toLocalDate(), arquivo.getDate().toLocalDate()));
-                    if (dias <= JANELA_DIAS && falamDoMesmo(conector, arquivo)) {
+                for (BankTransaction arquivo : doArquivo) {
+                    if (podemSerOMesmo(conector, arquivo)) {
                         par = arquivo;
                         break;
                     }
@@ -172,7 +210,7 @@ public class DuplicateTransactionService {
                 // um lado só pode ser pareado uma vez: sem isto, três linhas de
                 // R$ 12 no mesmo dia gerariam pares cruzados e marcariam demais
                 if (par == null) continue;
-                semConta.remove(par);
+                doArquivo.remove(par);
                 pares.add(new Pair(conector.getId(), par.getId(), conector.getAmount(),
                         conector.getDate().toLocalDate().toString(),
                         par.getDate().toLocalDate().toString(),
@@ -192,6 +230,63 @@ public class DuplicateTransactionService {
         return new Outcome(all.size(), pares.size(), volume, dryRun, pares);
     }
 
+    private boolean veioDaConexao(BankTransaction tx) {
+        return tx.importSource() == BankTransaction.ImportSource.CONNECTION;
+    }
+
+    /**
+     * As linhas da conexão que ainda não descartaram ninguém.
+     *
+     * <p>A marca fica só no lado do arquivo, e sem esta conta a conexão voltava
+     * livre na passada seguinte: dois cafés iguais em dias seguidos, um só na
+     * conexão, e a segunda passada descartava o que era de verdade.
+     *
+     * <p>Cada cópia descartada gasta UMA linha da conexão, a de data mais
+     * próxima. Quando duas disputam a mesma, a que já estava lá cede o lugar se
+     * tiver outra: com o arquivo sempre um dia atrasado, escolher só pela
+     * proximidade deixaria livre uma conexão que já foi usada.
+     */
+    private List<BankTransaction> conexoesLivres(List<BankTransaction> daConexao,
+                                                 List<BankTransaction> descartadas) {
+        if (daConexao.isEmpty() || descartadas.isEmpty()) return daConexao;
+        Map<BankTransaction, BankTransaction> gastaPor = new IdentityHashMap<>();
+        for (BankTransaction descartada : descartadas) {
+            gastar(descartada, daConexao, gastaPor, Collections.newSetFromMap(new IdentityHashMap<>()));
+        }
+        return daConexao.stream().filter(c -> !gastaPor.containsKey(c)).toList();
+    }
+
+    /** @param vistas conexões já tentadas nesta busca, para ela sempre terminar */
+    private boolean gastar(BankTransaction descartada, List<BankTransaction> daConexao,
+                           Map<BankTransaction, BankTransaction> gastaPor, Set<BankTransaction> vistas) {
+        List<BankTransaction> possiveis = daConexao.stream()
+                .filter(c -> podemSerOMesmo(c, descartada))
+                .sorted(Comparator.comparingLong(c -> diasEntre(c, descartada)))
+                .toList();
+        for (BankTransaction conector : possiveis) {
+            if (!vistas.add(conector)) continue;
+            BankTransaction ocupante = gastaPor.get(conector);
+            if (ocupante == null || gastar(ocupante, daConexao, gastaPor, vistas)) {
+                gastaPor.put(conector, descartada);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** O valor já é o mesmo; faltam a conta, a data e a descrição. */
+    private boolean podemSerOMesmo(BankTransaction conector, BankTransaction arquivo) {
+        boolean contasDiferentes = conector.getAccountId() != null && arquivo.getAccountId() != null
+                && !conector.getAccountId().equals(arquivo.getAccountId());
+        return !contasDiferentes
+                && diasEntre(conector, arquivo) <= JANELA_DIAS
+                && falamDoMesmo(conector, arquivo);
+    }
+
+    private static long diasEntre(BankTransaction a, BankTransaction b) {
+        return Math.abs(ChronoUnit.DAYS.between(a.getDate().toLocalDate(), b.getDate().toLocalDate()));
+    }
+
     /**
      * As duas linhas descrevem o MESMO fato?
      *
@@ -202,7 +297,9 @@ public class DuplicateTransactionService {
      * varredura de novo depois de marcar o par certo, a linha da conexão sobrava
      * e casava com a perna errada.
      *
-     * <p>O critério é <b>duas palavras de três letras ou mais em comum</b>. As
+     * <p>O critério é <b>duas palavras de três letras ou mais em comum, e ao
+     * menos uma fora de {@link #PALAVRAS_GENERICAS}</b>: "Pix enviado" para duas
+     * pessoas já soma duas palavras, e são dois pagamentos. As
      * duas fontes escrevem o mesmo lançamento de jeitos diferentes ("Pix
      * enviado: Cp :54811417-PUSHINPAY" e "Pix enviado - Pushinpay"), mas sempre
      * com o mesmo começo; e "pagamento de fatura" contra "pix enviado norberto"
@@ -213,10 +310,13 @@ public class DuplicateTransactionService {
         Set<String> tokensA = tokens(a.getDescription());
         if (tokensA.isEmpty()) return false;
         int comuns = 0;
+        boolean identifica = false;
         for (String token : tokens(b.getDescription())) {
-            if (tokensA.contains(token) && ++comuns >= MIN_PALAVRAS_EM_COMUM) return true;
+            if (!tokensA.contains(token)) continue;
+            comuns++;
+            identifica |= !PALAVRAS_GENERICAS.contains(token);
         }
-        return false;
+        return identifica && comuns >= MIN_PALAVRAS_EM_COMUM;
     }
 
     private Set<String> tokens(String descricao) {
@@ -233,8 +333,8 @@ public class DuplicateTransactionService {
     }
 
     /**
-     * @param kept      id do lado que fica (o que tem conta de origem)
-     * @param ignoredId id do lado marcado (o que veio de arquivo)
+     * @param kept      id do lado que fica (o que veio da conexão)
+     * @param ignoredId id do lado marcado (o que não veio da conexão)
      */
     public record Pair(UUID kept, UUID ignoredId, BigDecimal amount,
                        String keptDate, String ignoredDate,
