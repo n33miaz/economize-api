@@ -2,7 +2,6 @@ package br.com.economize.config;
 
 import io.netty.channel.ConnectTimeoutException;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.client.reactive.ClientHttpRequest;
 import org.springframework.web.reactive.function.client.ClientRequest;
 import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.ExchangeFilterFunction;
@@ -12,7 +11,6 @@ import reactor.core.publisher.Mono;
 
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Consumer;
 
 /**
  * Encerra a chamada que não conectou dentro do limite. O Reactor Netty dá o
@@ -30,13 +28,10 @@ public record ConnectPhaseLimit(Duration limit) implements ExchangeFilterFunctio
     public Mono<ClientResponse> filter(ClientRequest request, ExchangeFunction next) {
         return Mono.defer(() -> {
             AtomicBoolean connected = new AtomicBoolean();
-            Consumer<ClientHttpRequest> original = request.httpRequest();
             ClientRequest watched = ClientRequest.from(request)
-                    // só roda com a conexão pronta, na hora de escrever o pedido
-                    .httpRequest(outgoing -> {
-                        connected.set(true);
-                        if (original != null) original.accept(outgoing);
-                    })
+                    // só roda com a conexão pronta, na hora de escrever o pedido;
+                    // o builder já soma ao callback que o pedido trazia
+                    .httpRequest(outgoing -> connected.set(true))
                     .build();
             Mono<Long> expired = Mono.delay(limit)
                     .flatMap(tick -> connected.get() ? Mono.never() : Mono.just(tick));
