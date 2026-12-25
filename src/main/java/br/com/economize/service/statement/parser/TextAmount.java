@@ -8,236 +8,224 @@ import java.util.regex.Pattern;
  * O valor de uma linha de extrato em texto e onde ele começa: o que vem antes
  * é a descrição.
  *
- * <p>O valor é um pedaço inteiro da linha, de branco a branco, lido pelo
- * {@link AmountReader}. Vence o primeiro com centavos, com {@code R$} ou com
- * sinal de menos; um número inteiro solto só vale quando a linha não tem outro.
- *
- * <p>É claramente um valor ({@link #looksLikeAmount}) o que tem vírgula decimal
- * ou duas casas depois do ponto, e não é percentual. O que é claramente um valor
- * e não dá para ler recusa o arquivo.
- *
- * <p>A linha é percorrida uma vez, da esquerda para a direita: o custo é linear
- * no tamanho dela.
+ * <p>Uma regra só, em três passos. A linha é percorrida da esquerda para a
+ * direita e cada valor escrito é <b>listado</b>, com o sinal, o cifrão e a marca
+ * de débito ou crédito dele. Cada um é <b>classificado</b> pelo que está escrito,
+ * nunca pela posição ({@link Kind}). E o primeiro claro <b>decide</b>; sem
+ * nenhum, vale o número solto se for um só. Na dúvida o arquivo é recusado: um
+ * valor lido errado ficaria nas contas sem ninguém ver.
  */
 record TextAmount(int start, BigDecimal value) {
 
-    /**
-     * O cifrão com o que pode vir em volta. O menos separado do cifrão é o
-     * sinal; o "+" separado não muda nada e segue na descrição.
-     */
-    private static final Pattern CURRENCY = Pattern.compile(
-            "(?:-[\\s\\h]*+|\\+)?+R\\$[\\s\\h]*+(?:[+-][\\s\\h]++)?+");
+    private enum Kind {
+        /** Sinal, marca, cifrão ou duas casas decimais. */
+        CLEAR,
+        /** A pista é fraca ("- 12", "D 12", "2,5"): só vale sem outro número depois. */
+        WEAK,
+        /** Inteiro solto: valor ou parte da descrição. */
+        BARE,
+        /** Parece um valor dentro de um código: só passa se a linha tiver um claro. */
+        DOUBT,
+        /** É um valor e não dá para ler, ou tem duas leituras. */
+        BROKEN,
+        TEXT
+    }
 
-    /**
-     * As escritas aceitas, já sem os brancos. O teto de 15 dígitos é o que a
-     * coluna do banco guarda: corrida maior (linha digitável) é descrição.
-     */
-    private static final Pattern WRITTEN = Pattern.compile("[+-]?(?:R\\$)?[+-]?(?:"
-            + "\\d{1,3}(?:\\.\\d{3}){1,4}(?:,\\d{1,2})?"
-            + "|\\d{1,3}(?:,\\d{3}){1,4}\\.\\d{1,2}"
-            + "|\\d{0,15},\\d{1,2}"
-            + "|\\d{0,15}\\.\\d{1,4}"
-            + "|\\d{1,15})[+-]?");
+    private record Written(int start, int end, Kind kind, BigDecimal value) {
+    }
 
+    /** O traço solto e o cifrão, com o sinal de um lado ou do outro dele. */
+    private static final Pattern LEAD = Pattern.compile(
+            "(?:-[\\s\\h]++(?!-)|[+-](?=R\\$))?+(?:R\\$[\\s\\h]*+(?:[+-][\\s\\h]++)?+)?+");
+    private static final Pattern TAB_AFTER_DASH = Pattern.compile("-[\\s\\h]*\\t");
+    /**
+     * "100,00 -": o sinal do valor. Antes de outro número pode ser do saldo, e
+     * antes de uma palavra é descrição.
+     */
+    private static final Pattern DASH_AFTER = Pattern.compile(
+            "[\\h&&[^\\t]]-(?:[\\s\\h]*+(?:[CD](?![^\\s\\h])|R\\$(?![\\h&&[^\\t]]*+[+-]?\\d)|$)"
+                    + "|[\\s\\h]++(R\\$|[^\\p{L}]))");
     private static final Pattern BLANKS = Pattern.compile("[\\s\\h]+");
+
     private static final Pattern FIRST_GROUP = Pattern.compile("[+-]?[1-9]\\d{0,2}");
-    private static final Pattern NEXT_GROUP = Pattern.compile("\\d{3}(?:[.,]\\d{1,2})?[+-]?[CD]?");
-    private static final int NEXT_GROUP_MAX = 8;
+    private static final Pattern NEXT_GROUP = Pattern.compile("\\d{3}([.,]\\d{1,2})?([+-]?(?:R\\$)?[CD]?)");
+    private static final int NEXT_GROUP_MAX = 10;
+    private static final int MAX_GROUPS = 5;
 
     /** O ponto pede duas casas, e no fim do número: "1.0.2" e "05.03.2026" não são valor. */
     private static final Pattern DECIMALS = Pattern.compile("\\d(?:,\\d|\\.\\d{2}(?!\\.?\\d))");
-    private static final Pattern CENTS_AT_THE_END = Pattern.compile("[.,]\\d{2}[+-]?\\z");
-
-    /**
-     * O pedaço que começa num número com centavos, e não numa palavra. Uma data
-     * ou um código ("05.03.26", "12.34-5") não casam.
-     */
+    /** Começa num número com centavos, e não numa palavra, numa data ou num código. */
     private static final Pattern STARTS_WITH_CENTS = Pattern.compile(
             "[^\\p{L}\\d]*+(?:R\\$[^\\p{L}\\d]*+)?+(?:\\d{1,3}(?:[.,]\\d{3})++|\\d++)[.,]\\d{2}(?![.,/-]?\\d)");
-    private static final Pattern MARKED_WHOLE = Pattern.compile("[+-]?\\d[\\d.,\\s\\h]*+[+-]?[CD]");
+    /** Número com sinal fora de forma, traço que não é o do teclado, "D100,00". */
+    private static final Pattern MALFORMED = Pattern.compile(
+            "[+-](?!\\d\\d\\.\\d\\d\\.\\d)\\d[\\d.,]*+[+-]?"
+                    + "|[\\u2212\\u2013\\u2014]\\d[\\d.,]*+|[CD]\\d[\\d.,]*[.,]\\d{2}[+-]?");
+    private static final Pattern GLUED_CURRENCY = Pattern.compile("R\\$[^\\p{L}\\d]*+\\d");
+    /** "100,", "1.2345" e "D100". */
+    private static final Pattern ALMOST_AMOUNT = Pattern.compile("\\d++[.,]\\d*+|[CD]\\d{1,15}+");
+    private static final Pattern NUMBER_AHEAD = Pattern.compile("[+-]?[\\s\\h]*+\\d");
+    private static final Pattern PHONE = Pattern.compile("\\+\\d{10,}+");
 
     /**
-     * @param from onde a busca começa, logo depois da data
+     * @param from       onde a busca começa, logo depois da data
+     * @param amountCell onde começa a célula da coluna de valor, quando o
+     *                   cabeçalho do arquivo a nomeia, ou -1
      * @return nulo quando a linha não tem valor nenhum
-     * @throws IllegalArgumentException se há algo que é claramente um valor
-     *                                  e não dá para ler, ou que tem duas leituras
+     * @throws IllegalArgumentException se não dá para saber qual é o valor
      */
-    static TextAmount find(String line, int from, long lineNumber) {
-        Matcher currency = CURRENCY.matcher(line);
-        int lastDigit = lastDigit(line, from);
-        Candidate whole = null;
-        boolean wholeIsClear = false;
+    static TextAmount find(String line, int from, int amountCell, long lineNumber) {
+        Written chosen = null;
         String doubt = null;
-        int previousStart = from;
-        int previousEnd = from;
-        // depois do último dígito não há valor nem marca que ainda não tenha sido vista
-        for (int start = skipBlanks(line, from); start <= lastDigit; start = skipBlanks(line, previousEnd)) {
-            boolean money = currency.region(start, line.length()).lookingAt();
-            int number = money ? currency.end() : skipLooseDash(line, start);
-            int tokenEnd = tokenEnd(line, number);
-            int end = joinThousands(line, number, tokenEnd);
-            Candidate candidate = read(line, start, end);
-
-            if (candidate == null && !money && number > start) {
-                // traço sem número depois é descrição
-                previousStart = start;
-                previousEnd = start + 1;
-                continue;
-            }
-            if (candidate != null) {
-                // "- +100,00", "- 100,00-", e o traço numa coluna com o número na outra
-                boolean afterDash = line.substring(previousStart, previousEnd).equals("-");
-                if (afterDash && (line.charAt(start) != '-' || hasTab(line, previousEnd, start))) {
-                    throw AmountReader.unreadable(line.substring(previousStart, end), lineNumber);
+        String conflict = null;
+        int lastDigit = line.length() - 1;
+        while (lastDigit >= from && !Character.isDigit(line.charAt(lastDigit))) lastDigit--;
+        Written previous = new Written(from, from, Kind.TEXT, null);
+        for (int start = skipBlanks(line, from); start <= lastDigit; start = skipBlanks(line, previous.end)) {
+            Written next = read(line, from, previous, start, amountCell, lastDigit);
+            boolean afterWeak = chosen != null && chosen.kind == Kind.WEAK;
+            switch (next.kind) {
+                case BROKEN -> throw AmountReader.unreadable(line.substring(next.start, next.end), lineNumber);
+                case CLEAR -> {
+                    if (!afterWeak) return new TextAmount(next.start, next.value);
+                    throw AmountReader.unreadable(line.substring(chosen.start, next.end), lineNumber);
                 }
-                if (hasTabAfterDash(line, start, number)) {
-                    throw AmountReader.unreadable(line.substring(start, end), lineNumber);
-                }
-                boolean cents = candidate.value.scale() > 0;
-                boolean signed = line.charAt(start) == '-' || line.charAt(start) == '+';
-                boolean column = money || previousEnd == from || signed
-                        || start - previousEnd > 1 || line.charAt(previousEnd) == '\t';
-                // "LOJA 12 345,00": 345 depois de "LOJA 12", ou 12.345
-                if (!column && line.substring(tokenEnd, end).indexOf(' ') >= 0) {
-                    doubt = line.substring(start, end);
-                    if (cents) throw AmountReader.unreadable(doubt, lineNumber);
-                }
-                // "1<tab>234,00": 1, 234 ou 1234
-                String split = column && end == tokenEnd ? groupsAcrossTab(line, number, end) : null;
-                if (split != null) {
-                    if (split.indexOf(',') >= 0 || split.indexOf('.') >= 0) {
-                        throw AmountReader.unreadable(line.substring(start, number) + split, lineNumber);
+                case WEAK, BARE -> {
+                    if (chosen == null || next.kind == Kind.WEAK && !afterWeak) {
+                        chosen = next;
+                        conflict = null;
+                    } else if (conflict == null) {
+                        conflict = line.substring(chosen.start, next.end);
                     }
-                    doubt = split;
                 }
-                if (money || cents || line.charAt(start) == '-') return candidate.withMarker(line, lineNumber);
-                if (whole == null) {
-                    whole = candidate;
-                    wholeIsClear = column || !Character.isDigit(line.charAt(end - 1));
-                } else if (!wholeIsClear && previousStart == whole.start) {
-                    // "LOJA 12 1500": 12 ou 1500
-                    doubt = line.substring(whole.start, end);
-                }
-            } else if (money) {
-                String after = line.substring(number, tokenEnd);
-                if (hasDigit(after) || tokenEnd <= lastDigit && isPlaceholder(line, number, after)) {
-                    throw AmountReader.unreadable(line.substring(start, end), lineNumber);
-                }
-                // "valores em R$": sem número depois, o cifrão é texto
-                end = tokenEnd(line, start);
-            } else {
-                String written = line.substring(start, end);
-                if (isBrokenAmount(written)) throw AmountReader.unreadable(written, lineNumber);
-                // dentro de uma palavra ("MERCADO100,00", "BLOCO 12D"): só passa se houver outro valor
-                if (looksLikeAmount(written) || MARKED_WHOLE.matcher(written).matches()
-                        || hasCurrencyOfNumber(line, start, end)) {
-                    doubt = written;
-                }
+                case DOUBT -> doubt = doubt == null ? line.substring(next.start, next.end) : doubt;
+                case TEXT -> { }
             }
-            previousStart = start;
-            previousEnd = end;
+            previous = next;
         }
-        if (doubt != null) throw AmountReader.unreadable(doubt, lineNumber);
-        return whole == null ? null : whole.withMarker(line, lineNumber);
+        if (doubt != null || conflict != null) {
+            throw AmountReader.unreadable(doubt != null ? doubt : conflict, lineNumber);
+        }
+        return chosen == null ? null : new TextAmount(chosen.start, chosen.value);
     }
 
-    /** @param attached o "C" ou "D" colado no número, ou zero */
-    private record Candidate(int start, int end, BigDecimal value, char attached) {
+    private static Written read(String line, int from, Written previous, int start, int amountCell, int lastDigit) {
+        Matcher matcher = LEAD.matcher(line).region(start, line.length());
+        int number = matcher.lookingAt() ? matcher.end() : start;
+        String lead = BLANKS.matcher(line.substring(start, number)).replaceAll("");
+        int end = tokenEnd(line, number);
+        String before = line.substring(previous.start, previous.end);
+        boolean currencyBefore = before.endsWith("R$")
+                && (before.length() == 2 || !Character.isLetter(before.charAt(before.length() - 3)));
+        boolean money = lead.contains("$") || currencyBefore;
+        boolean debitBefore = before.equals("D");
+        char first = line.charAt(number);
+        boolean signed = first == '-' || first == '+';
 
-        /** "C" ou "D" logo depois do valor diz o sentido; se contradiz o sinal, não dá para saber. */
-        TextAmount withMarker(String line, long lineNumber) {
-            int next = skipBlanks(line, end);
-            char separate = next < line.length() && tokenEnd(line, next) == next + 1 ? line.charAt(next) : 0;
-            boolean marked = separate == 'C' || separate == 'D';
-            char letter = attached == 0 ? separate : attached;
-            boolean contradicts = letter == 'C' && value.signum() < 0
-                    || letter == 'D' && line.substring(start, end).indexOf('+') >= 0
-                    || marked && separate != letter;
-            if (contradicts) {
-                throw AmountReader.unreadable(line.substring(start, marked ? next + 1 : end), lineNumber);
+        int groups = groupsEnd(line, number, end, amountCell < 0);
+        if (start == amountCell) {
+            end = groups;
+        } else if (groups > end) {
+            String tail = line.substring(lastBlank(line, groups) + 1, groups);
+            Matcher group = NEXT_GROUP.matcher(tail);
+            boolean decimals = group.matches() && group.group(1) != null;
+            boolean currency = money || currencyEnd(line, groups) >= 0;
+            boolean clue = currency || signed || !lead.isEmpty() || debitBefore;
+            // a pista escrita antes do número diz que ele começa ali
+            boolean column = !lead.isEmpty() || signed || currencyBefore || previous.end == from
+                    || start - previous.end > 1 || line.charAt(previous.end) == '\t';
+            boolean tab = line.substring(end, groups).indexOf('\t') >= 0;
+            // "LOJA 12<tab>345,00" são duas colunas; sem pista nenhuma, são inteiros soltos
+            boolean apart = tab && !column
+                    || !clue && !decimals && group.group(2).isEmpty() && markAt(line, groups) == 0;
+            if (!apart) {
+                // "-500 900,00" é -500 e o saldo, ou -500.900,00
+                if (tab || !column || !currency && (clue || !decimals)) return broken(start, groups);
+                end = groups;
             }
-            return new TextAmount(start, letter == 'D' && value.signum() > 0 ? value.negate() : value);
         }
-    }
 
-    /** @return nulo quando o pedaço da linha não é um valor */
-    private static Candidate read(String line, int start, int end) {
-        char first = line.charAt(start);
-        if (Character.isLetter(first) && first != 'R') return null;
-        String written = line.substring(start, end);
-        String text = written.chars().anyMatch(i -> isBlank((char) i)) ? BLANKS.matcher(written).replaceAll("") : written;
-        char last = text.charAt(text.length() - 1);
-        char attached = 0;
-        if (last == 'C' || last == 'D') {
-            text = text.substring(0, text.length() - 1);
-            // "100D" também é bloco, apartamento, modelo
-            if (!CENTS_AT_THE_END.matcher(text).find()) return null;
-            attached = last;
+        String text = line.substring(number, end);
+        char attached = text.charAt(text.length() - 1);
+        if (text.length() > 1 && (attached == 'C' || attached == 'D')) text = text.substring(0, text.length() - 1);
+        else attached = 0;
+        BigDecimal value = PHONE.matcher(text).matches() ? null : AmountReader.parse(lead + text);
+        if (value == null) return unreadable(line, start, number, end, lead, text, money, lastDigit);
+
+        int markEnd = end;
+        char separate = markAt(line, end);
+        if (separate != 0) markEnd = skipBlanks(line, end) + 1;
+        int after = skipBlanks(line, markEnd);
+        int currencyEnd = currencyEnd(line, markEnd);
+        if (currencyEnd >= 0) {
+            money = true;
+            markEnd = currencyEnd;
+            after = skipBlanks(line, currencyEnd);
         }
-        BigDecimal value = WRITTEN.matcher(text).matches() ? AmountReader.parse(text) : null;
-        return value == null ? null : new Candidate(start, end, value, attached);
-    }
-
-    /** Percentual não é dinheiro: "TAXA 2,5%" é descrição. */
-    private static boolean looksLikeAmount(String written) {
-        return written.indexOf('%') < 0 && DECIMALS.matcher(written).find();
-    }
-
-    /** O valor malformado que não é parte de uma palavra nem um código. */
-    private static boolean isBrokenAmount(String written) {
-        if (!looksLikeAmount(written)) return false;
-        char last = written.charAt(written.length() - 1);
-        int end = last == 'C' || last == 'D' ? written.length() - 1 : written.length();
-        return STARTS_WITH_CENTS.matcher(written).lookingAt()
-                || written.indexOf(',') >= 0 && written.chars().limit(end).noneMatch(Character::isLetter);
-    }
-
-    /** "(R$100)", "SALDO:R$ 100": o cifrão no meio do pedaço, com o número nele ou no seguinte. */
-    private static boolean hasCurrencyOfNumber(String line, int start, int end) {
-        int sign = line.substring(start, end).lastIndexOf("R$");
-        if (sign < 0) return false;
-        int after = start + sign + 2;
-        if (after < end) return hasDigit(line.substring(after, end));
-        int next = skipBlanks(line, end);
-        return hasDigit(line.substring(next, tokenEnd(line, next)));
-    }
-
-    /** "R$ -- 900,00": o valor ficou em branco, e o número adiante é de outra coluna. */
-    private static boolean isPlaceholder(String line, int number, String after) {
-        return (isBlank(line.charAt(number - 1)) || after.startsWith("-"))
-                && after.chars().noneMatch(Character::isLetter);
-    }
-
-    /** O traço sozinho é o sinal do que vem depois dos brancos. */
-    private static int skipLooseDash(String line, int start) {
-        if (line.charAt(start) != '-' || start + 1 >= line.length() || !isBlank(line.charAt(start + 1))) return start;
-        int next = skipBlanks(line, start + 1);
-        return next < line.length() ? next : start;
-    }
-
-    /** O traço numa coluna e o número, ou o cifrão, na outra: sinal ou coluna vazia. */
-    private static boolean hasTabAfterDash(String line, int start, int number) {
-        for (int i = start; i < number; i++) {
-            if (line.charAt(i) == '-' && hasTab(line, i + 1, skipBlanks(line, i + 1))) return true;
+        // "2,50 %" é taxa
+        if (after < line.length() && line.charAt(after) == '%') return new Written(start, end, Kind.TEXT, null);
+        boolean cents = value.scale() == 2;
+        boolean credit = attached == 'C' || separate == 'C';
+        boolean debit = attached == 'D' || separate == 'D' || debitBefore;
+        boolean plus = (lead + text).indexOf('+') >= 0;
+        boolean foreign = before.endsWith("$") && !currencyBefore;
+        // "100D" também é bloco, apartamento, modelo
+        if (foreign || attached != 0 && !cents || credit && (debit || value.signum() < 0) || debit && plus
+                || TAB_AFTER_DASH.matcher(line).region(start, number).find()) {
+            return broken(start, markEnd);
         }
-        return false;
+        boolean marked = signed || separate != 0 || text.endsWith("-") || text.endsWith("+");
+        // "LOJA 12 D PEDRO": a letra, ou o sinal, seguida de palavra pode ser da descrição
+        boolean wordAfter = after < line.length() && Character.isLetter(line.charAt(after))
+                && !line.startsWith("R$", after);
+        Kind kind;
+        if (money || cents || text.endsWith("$") || start == amountCell || marked && !wordAfter) kind = Kind.CLEAR;
+        else if (marked || !lead.isEmpty() || debitBefore || value.scale() > 0) kind = Kind.WEAK;
+        else kind = Kind.BARE;
+        Matcher dash = DASH_AFTER.matcher(line).region(markEnd, line.length());
+        if (dash.lookingAt() && (dash.group(1) == null || kind == Kind.CLEAR)) return broken(start, dash.end());
+        return new Written(start, markEnd, kind, debit && value.signum() > 0 ? value.negate() : value);
     }
 
-    private static boolean hasDigit(String text) {
-        return text.chars().anyMatch(Character::isDigit);
+    /** O que está escrito não é um valor inteiro: valor malformado, código ou palavra. */
+    private static Written unreadable(String line, int start, int number, int end, String lead, String text,
+                                      boolean money, int lastDigit) {
+        if (lead.equals("-")) {
+            // "- +100,00" e "- 100,00-" têm dois sinais; "- CENTRO" é descrição
+            return AmountReader.parse(text) != null
+                    ? broken(start, end) : new Written(start, start + 1, Kind.TEXT, null);
+        }
+        String written = line.substring(number, end);
+        if (money && written.chars().anyMatch(Character::isDigit)) return broken(start, end);
+        if (!lead.isEmpty()) {
+            // "R$ -- 900,00": o valor ficou em branco, e o número adiante é de outra coluna
+            boolean placeholder = end <= lastDigit && written.chars().noneMatch(Character::isLetter)
+                    && (isBlank(line.charAt(number - 1)) || written.startsWith("-"));
+            if (placeholder) return broken(start, end);
+            // "valores em R$": sem número depois, o cifrão é texto
+            return new Written(start, tokenEnd(line, start), Kind.TEXT, null);
+        }
+        boolean phone = PHONE.matcher(written).matches();
+        boolean percent = written.indexOf('%') >= 0;
+        boolean decimals = !percent && DECIMALS.matcher(written).find();
+        if (decimals && (STARTS_WITH_CENTS.matcher(written).lookingAt()
+                || written.indexOf(',') >= 0 && text.chars().noneMatch(Character::isLetter))
+                || !phone && MALFORMED.matcher(written).matches() || GLUED_CURRENCY.matcher(written).find()) {
+            return broken(start, end);
+        }
+        boolean doubt = decimals || ALMOST_AMOUNT.matcher(written).matches() || phone;
+        return new Written(start, end, doubt ? Kind.DOUBT : Kind.TEXT, null);
     }
 
-    private static int lastDigit(String line, int from) {
-        int i = line.length() - 1;
-        while (i >= from && !Character.isDigit(line.charAt(i))) i--;
-        return i >= from ? i : -1;
+    private static Written broken(int start, int end) {
+        return new Written(start, end, Kind.BROKEN, null);
     }
 
-    /** "1 234 567,89": o milhar separado por um só espaço, que nunca é tabulação. */
-    private static int joinThousands(String line, int start, int firstEnd) {
+    /** Onde terminam os pedaços, separados por um só branco, que poderiam ser um número só. */
+    private static int groupsEnd(String line, int start, int firstEnd, boolean acrossTab) {
         if (firstEnd - start > 4 || !FIRST_GROUP.matcher(line.substring(start, firstEnd)).matches()) return firstEnd;
         int end = firstEnd;
-        while (end < line.length() && line.charAt(end) != '\t') {
+        for (int i = 0; i < MAX_GROUPS && end < line.length() && (acrossTab || line.charAt(end) != '\t'); i++) {
             int next = tokenEnd(line, end + 1);
             if (next - end - 1 > NEXT_GROUP_MAX || !NEXT_GROUP.matcher(line.substring(end + 1, next)).matches()) break;
             boolean last = next - end > 4;
@@ -247,19 +235,26 @@ record TextAmount(int start, BigDecimal value) {
         return end;
     }
 
-    /** Os dois lados de uma tabulação que poderiam ser um número só, ou nulo. */
-    private static String groupsAcrossTab(String line, int start, int end) {
-        if (end - start > 4 || end >= line.length() || line.charAt(end) != '\t'
-                || !FIRST_GROUP.matcher(line.substring(start, end)).matches()) return null;
-        int next = tokenEnd(line, end + 1);
-        return NEXT_GROUP.matcher(line.substring(end + 1, next)).matches() ? line.substring(start, next) : null;
+    /** O "C" ou "D" sozinho logo depois do valor, ou zero. */
+    private static char markAt(String line, int end) {
+        int next = skipBlanks(line, end);
+        if (next >= line.length() || tokenEnd(line, next) != next + 1) return 0;
+        char mark = line.charAt(next);
+        return mark == 'C' || mark == 'D' ? mark : 0;
     }
 
-    private static boolean hasTab(String line, int start, int end) {
-        for (int i = start; i < end; i++) {
-            if (line.charAt(i) == '\t') return true;
-        }
-        return false;
+    /** "500 R$": onde termina o cifrão, que só é deste valor sem um número logo depois, ou -1. */
+    private static int currencyEnd(String line, int end) {
+        int next = skipBlanks(line, end);
+        if (!line.startsWith("R$", next) || tokenEnd(line, next) != next + 2) return -1;
+        int after = skipBlanks(line, next + 2);
+        return NUMBER_AHEAD.matcher(line).region(after, line.length()).lookingAt() ? -1 : next + 2;
+    }
+
+    private static int lastBlank(String line, int end) {
+        int i = end - 1;
+        while (!isBlank(line.charAt(i))) i--;
+        return i;
     }
 
     private static int skipBlanks(String line, int from) {

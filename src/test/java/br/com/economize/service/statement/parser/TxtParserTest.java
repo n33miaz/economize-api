@@ -177,7 +177,6 @@ class TxtParserTest {
             "MERCADO -   100,00     | -100     | MERCADO",
             "MERCADO -\u00A0100,00 | -100     | MERCADO",
             "MERCADO - 100          | -100     | MERCADO",
-            "MERCADO - 1 234,56     | -1234.56 | MERCADO",
             "MERCADO - 100,00 D     | -100     | MERCADO",
             "MERCADO - R$ 100,00    | -100     | MERCADO",
             "MERCADO - 100,00 900,00 | -100    | MERCADO",
@@ -222,7 +221,7 @@ class TxtParserTest {
 
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"Valor (R$) 45,00", "saque em R$ na loja 45,00", "CODIGO 3.1.01 45,00",
-            "TECIDO V2.50 45,00", "LOJA 12C 45,00"})
+            "TECIDO V2.50 45,00"})
     @DisplayName("Cifrão sem número e código na descrição não escondem o valor")
     void textoNaoEscondeOValor(String linha) {
         assertThat(ler("05/03/2026 " + linha)).singleElement()
@@ -238,11 +237,60 @@ class TxtParserTest {
                 .hasMessageContaining("Linha 1");
     }
 
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource(delimiter = '|', value = {
+            "MERCADO 500- 900,00            | -500 | MERCADO",
+            "MERCADO 500 D 900,00           | -500 | MERCADO",
+            "MERCADO 500 C 900,00           | 500  | MERCADO",
+            "MERCADO +500 900               | 500  | MERCADO",
+            "LOJA 12 CENTRO 500-            | -500 | LOJA 12 CENTRO",
+            "RUA 15 NOVEMBRO   500 D        | -500 | RUA 15 NOVEMBRO",
+            "LOJA 12 CENTRO R$ 500 R$ 900   | 500  | LOJA 12 CENTRO",
+            "MERCADO D 500,00               | -500 | MERCADO D",
+            "MERCADO SALDO:R$ 500 45,00     | 500  | MERCADO SALDO:R$",
+            "MERCADO 500 R$ R$ 900,00       | 500  | MERCADO",
+            "LOJA 12 R$ 45,00               | 45   | LOJA 12",
+            "RECARGA +5511999999999 20,00   | 20   | RECARGA +5511999999999",
+            "JUROS 2,50 % 10,00             | 10   | JUROS 2,50 %"
+    })
+    @DisplayName("Vale o primeiro valor claro, pelo que está escrito e não pela posição")
+    void primeiroValorClaro(String linha, String valor, String descricao) {
+        // "+500 900" separados por um branco poderiam ser +500.900
+        assertThat(ler("05/03/2026 " + linha.replace("+500 900", "+500   900"))).singleElement().satisfies(tx -> {
+            assertThat(tx.getAmount()).isEqualByComparingTo(valor);
+            assertThat(tx.getDescription()).isEqualTo(descricao);
+        });
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"MERCADO\tR$ 1\t234", "MERCADO\t-1\t234", "LOJA 12\u00A0345,00", "LOJA 12\u00A0345",
+            "LOJA 12 CENTRO   1500", "MERCADO   500   1500", "MERCADO   1 234", "MERCADO - 12 45,00",
+            "TECIDO 2,5 45,00", "COMPRA US$ 10,00 55,00", "LOJA 12 D PEDRO 45,00", "SERIE D 100,00 C",
+            "MERCADO \u2212500 900,00", "MERCADO 1.2345", "MERCADO 100,", "MERCADO -1234567890123456",
+            "MERCADO D100,00 900,00", "(R$100) 900,00", "MERCADO 100,00 -", "MERCADO 100,00 - 900,00", "MERCADO 500 -"})
+    @DisplayName("Valor com duas leituras recusa o arquivo e diz a linha")
+    void duasLeiturasRecusam(String linha) {
+        assertThatThrownBy(() -> ler("EXTRATO\n05/03/2026 " + linha))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Linha 2");
+    }
+
     @Test
-    @DisplayName("Colunas de inteiros: vale a primeira, e não o saldo")
-    void colunasDeInteiros() {
-        assertThat(ler("05/03/2026   MERCADO   500   1500")).singleElement()
-                .satisfies(tx -> assertThat(tx.getAmount()).isEqualByComparingTo("500"));
+    @DisplayName("A recusa mostra o que estava escrito")
+    void recusaMostraOsNumeros() {
+        assertThatThrownBy(() -> ler("05/03/2026 LOJA 12 CENTRO   1500"))
+                .hasMessageContaining("Linha 1").hasMessageContaining("12 CENTRO   1500");
+    }
+
+    @Test
+    @DisplayName("Colunas separadas por tabulação: o cabeçalho diz qual inteiro é o valor")
+    void cabecalhoDizAColunaDoValor() {
+        String cabecalho = "Data\tDocumento\tHistórico\tValor\tSaldo\n";
+        assertThat(ler(cabecalho + "05/03/2026\t123\tLOJA 12\t500\t1500\n05/03/2026\t124\tCAFE\t7\t234,00\n"))
+                .extracting(tx -> tx.getAmount().toPlainString()).containsExactly("500", "7");
+        // a linha sem as mesmas colunas não é a do cabeçalho
+        assertThatThrownBy(() -> ler(cabecalho + "05/03/2026\tLOJA 12\t500\t1500"))
+                .hasMessageContaining("Linha 2");
     }
 
     @ParameterizedTest(name = "[{0}]")
@@ -295,7 +343,11 @@ class TxtParserTest {
             "100.00X 900.00", "-100.00-", "- 100,00-", "- +100,00", "- 100,00 C", "-100,00C", "+100.00D",
             "R$ 100D", "(R$ 100)", "R$ -\t100,00", "100,00D C", "100,5D 900,00",
             // "LOJA 12" e 345,00, ou 12.345,00: os dois são possíveis
-            "LOJA 12 345,00"})
+            "LOJA 12 345,00",
+            // -500 e o saldo, ou -500.900,00
+            "- 1 234,56", "-500 900,00",
+            // 12C na descrição, ou 12 de crédito e o saldo
+            "LOJA 12C 45,00"})
     @DisplayName("O que é claramente um valor e não dá para ler recusa o arquivo")
     void valorClaroEIlegivelRecusa(String escrito) {
         assertThatThrownBy(() -> ler("EXTRATO\n05/03/2026 COMPRA " + escrito))

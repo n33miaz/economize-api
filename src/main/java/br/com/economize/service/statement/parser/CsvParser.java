@@ -150,16 +150,19 @@ public class CsvParser implements StatementParserStrategy {
      * Uma aspa solta pode achar par numa linha de baixo, e os lançamentos entre
      * as duas viram texto da descrição. Quebra de linha dentro de aspas é aceita;
      * outra linha com data no lugar da data, não, nem quando cada linha do
-     * arquivo por onde a célula passa tem, sozinha, todas as colunas.
+     * arquivo por onde a célula passa tem, sozinha, todas as colunas. Linha vazia
+     * não conta: ela não diz nada sobre as outras.
      *
      * @return a linha onde a aspa abre, contada do zero, ou -1
      */
     private int swallowingQuote(CSVRecord rec, HeaderInfo header, List<String> lines, int firstLine) {
         int open = firstLine;
-        for (String cell : rec) {
+        for (int column = 0; column < rec.size(); column++) {
+            String cell = rec.get(column);
             int breaks = (int) cell.chars().filter(c -> c == '\n').count();
             if (breaks == 0) continue;
-            if (hasDatedLine(cell, header) || lines.subList(open, open + breaks + 1).stream()
+            if (hasDatedLine(cell, column, header) || lines.subList(open, open + breaks + 1).stream()
+                    .filter(line -> !line.isBlank())
                     .allMatch(line -> line.chars().filter(c -> c == header.delimiter).count() >= header.columns - 1)) {
                 return open;
             }
@@ -168,12 +171,16 @@ public class CsvParser implements StatementParserStrategy {
         return -1;
     }
 
-    private boolean hasDatedLine(String cell, HeaderInfo header) {
-        for (String line : cell.lines().skip(1).toList()) {
-            String[] cells = line.split(Pattern.quote(String.valueOf(header.delimiter)), header.dateIdx + 2);
-            // a data sozinha na linha é texto; com outra célula ao lado, é lançamento
-            if (cells.length > Math.max(header.dateIdx, 1)
-                    && parseDate(cells[header.dateIdx].trim()) != null) return true;
+    private boolean hasDatedLine(String cell, int column, HeaderInfo header) {
+        // a primeira linha da célula começa na coluna dela; as outras, na primeira do arquivo
+        int dateIdx = header.dateIdx - column;
+        for (String line : cell.lines().toList()) {
+            if (dateIdx >= 0) {
+                String[] cells = line.split(Pattern.quote(String.valueOf(header.delimiter)), dateIdx + 2);
+                // a data sozinha na linha é texto; com outra célula ao lado, é lançamento
+                if (cells.length > Math.max(dateIdx, 1) && parseDate(cells[dateIdx].trim()) != null) return true;
+            }
+            dateIdx = header.dateIdx;
         }
         return false;
     }
@@ -259,7 +266,8 @@ public class CsvParser implements StatementParserStrategy {
         return null;
     }
 
-    private HeaderInfo tryHeader(String line, int lineIndex, char delimiter) {
+    /** @return nulo quando a linha não nomeia as colunas de data e de valor */
+    static HeaderInfo tryHeader(String line, int lineIndex, char delimiter) {
         List<String> names = headerNames(line, delimiter);
         if (names.size() < 2) return null;
 
@@ -306,11 +314,11 @@ public class CsvParser implements StatementParserStrategy {
                 isCardStatement(names) && delimiter == ',');
     }
 
-    private List<String> headerNames(String line, char delimiter) {
+    private static List<String> headerNames(String line, char delimiter) {
         try (CSVParser parser = new CSVParser(new StringReader(line), format(delimiter))) {
             return parser.stream().findFirst().stream()
                     .flatMap(CSVRecord::stream)
-                    .map(this::normalizeHeader)
+                    .map(CsvParser::normalizeHeader)
                     .toList();
         } catch (IOException | UncheckedIOException e) {
             return looseHeaderNames(line, delimiter);
@@ -323,7 +331,7 @@ public class CsvParser implements StatementParserStrategy {
      * colunas, e a de aspas soltas vai só até o delimitador. Toda célula termina
      * no seu próprio delimitador, inclusive a vazia.
      */
-    private List<String> looseHeaderNames(String line, char delimiter) {
+    private static List<String> looseHeaderNames(String line, char delimiter) {
         List<String> names = new ArrayList<>();
         int start = 0;
         while (true) {
@@ -354,7 +362,7 @@ public class CsvParser implements StatementParserStrategy {
         return i;
     }
 
-    private String normalizeHeader(String raw) {
+    private static String normalizeHeader(String raw) {
         String lower = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
         return ACCENTS.matcher(Normalizer.normalize(lower, Normalizer.Form.NFD)).replaceAll("");
     }
@@ -403,7 +411,7 @@ public class CsvParser implements StatementParserStrategy {
         }
     }
 
-    private record HeaderInfo(int lineIndex, char delimiter, int columns, int dateIdx, int amountIdx,
-                              int idIdx, List<Integer> descIdxs, boolean card) {
+    record HeaderInfo(int lineIndex, char delimiter, int columns, int dateIdx, int amountIdx,
+                      int idIdx, List<Integer> descIdxs, boolean card) {
     }
 }

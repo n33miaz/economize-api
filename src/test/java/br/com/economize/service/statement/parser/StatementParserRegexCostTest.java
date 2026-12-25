@@ -86,7 +86,15 @@ class StatementParserRegexCostTest {
     void txtLinhaGiganteDeDigitos(String trecho) {
         String linha = "01/01/2020 a " + trecho.repeat(1_000_000 / trecho.length());
         assertTimeoutPreemptively(Duration.ofSeconds(1),
-                () -> new TxtParser().parse(bytes(linha)));
+                () -> lidoOuRecusado(linha));
+    }
+
+    private static void lidoOuRecusado(String linha) {
+        try {
+            new TxtParser().parse(bytes(linha));
+        } catch (IllegalArgumentException recusado) {
+            assertThat(recusado).hasMessageContaining("Linha 1");
+        }
     }
 
     @ParameterizedTest(name = "\"{0}\" repetido, depois \"{1}\"")
@@ -94,20 +102,15 @@ class StatementParserRegexCostTest {
             "- |x", "- |R$ 1,00", "R$|1", "+1|x", "-R$-|1", "1-|x", "12 C |x", "1 D |x", "1\t|x", "1\u00A0|x",
             "123 |1234x", "123 |123,00", "1,1|x", "1,1%|x", "1.1|D", "R1 |45,00", "$5 |45,00", " |R$ 1,00",
             "\t|D", "12.50|-", "1,234|C", "- |1,00", "-  |x", "1.00.|D", "1.23|D", "R$ |x", "R$ -- |x",
-            "(R$ |x", "1D |x", "12 1500 |x", "1.1.10 |x"
+            "(R$ |x", "1D |x", "12 1500 |x", "1.1.10 |x", "1 CENTRO |x", "1,5 |x", "D 1 |x", "1 234 |x", "1 D A |x",
+            "US$ |1", "+1234567890 |x", "100, |x", "1 % |x"
     })
     @DisplayName("TXT: linha de 1 MB de cada escrita do valor é lida ou recusada logo")
     void txtLinhaGiganteDeCadaEscrita(String trecho, String fim) {
         String repetido = trecho.repeat(1_000_000 / trecho.length());
         for (String linha : List.of("01/01/2020 a " + repetido + fim, "01/01/2020 a R$" + repetido + fim,
                 "01/01/2020 a -" + repetido + fim, "01/01/2020 a 1,00" + repetido + fim)) {
-            assertTimeoutPreemptively(PRAZO, () -> {
-                try {
-                    new TxtParser().parse(bytes(linha));
-                } catch (IllegalArgumentException recusado) {
-                    assertThat(recusado).hasMessageContaining("Linha 1");
-                }
-            });
+            assertTimeoutPreemptively(PRAZO, () -> lidoOuRecusado(linha));
         }
     }
 

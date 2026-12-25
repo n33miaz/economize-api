@@ -175,7 +175,7 @@ class MercadoPagoSettlementLayoutTest {
     }
 
     @ParameterizedTest(name = "coluna {0}: {1}")
-    @CsvSource({"7, abc", "6, ontem"})
+    @CsvSource({"7, abc", "6, ontem", "7, 100.", "7, 100R$50", "7, 1.23.45", "7, 1234567890123456"})
     @DisplayName("valor ou data preenchidos e ilegíveis recusam o arquivo e dizem a linha")
     void preenchidoEIlegivelRecusa(int coluna, String escrito) throws IOException {
         InputStream arquivo = planilha(CABECALHO, linhaCom(coluna, escrito));

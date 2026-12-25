@@ -2,11 +2,14 @@ package br.com.economize.service.statement.parser;
 
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellStyle;
+import org.apache.poi.ss.usermodel.FormulaError;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -324,6 +327,77 @@ class XlsxParserTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Linha 3")
                 .hasMessageContaining("abc");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"1,234", "100,", "1.23.456,00", "100R$50", "1234567890123456"})
+    @DisplayName("Texto fora da forma de um valor recusa como no CSV")
+    void formaErradaRecusa(String escrito) throws IOException {
+        InputStream arquivo = planilha(new String[] { "Data", "Valor" }, new Object[][] { { "05/03/2026", escrito } });
+
+        assertThatThrownBy(() -> parser.parse(arquivo))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Linha 2")
+                .hasMessageContaining(escrito);
+    }
+
+    @Test
+    @DisplayName("Célula numérica maior que a coluna do banco recusa com a linha")
+    void numeroMaiorQueAColuna() throws IOException {
+        assertThat(parser.parse(planilha(new String[] { "Data", "Valor" },
+                new Object[][] { { "05/03/2026", 123456789012345d } }))).hasSize(1);
+        for (double grande : new double[] { 1e15, -1e15, 1e20 }) {
+            InputStream arquivo = planilha(new String[] { "Data", "Valor" },
+                    new Object[][] { { "05/03/2026", grande } });
+            assertThatThrownBy(() -> parser.parse(arquivo))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("Linha 2");
+        }
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"número", "data", "lógico", "fórmula", "fórmula sem resultado", "erro", "erro de fórmula"})
+    @DisplayName("Primeira linha com célula que não é texto: a coluna fica sem nome, e nunca é erro 500")
+    void cabecalhoQueNaoETexto(String tipo) throws IOException {
+        // ao lado das colunas certas, a célula só não tem nome
+        assertThat(parser.parse(cabecalhoCom(tipo, "Data", "Valor"))).singleElement()
+                .satisfies(tx -> assertThat(tx.getAmount()).isEqualByComparingTo("-8"));
+        // sem elas, o arquivo é recusado
+        InputStream semColunas = cabecalhoCom(tipo, "Extrato", "Conta");
+        assertThatThrownBy(() -> parser.parse(semColunas))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Data e Valor");
+    }
+
+    private InputStream cabecalhoCom(String tipo, String data, String valor) throws IOException {
+        try (XSSFWorkbook wb = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            Sheet sheet = wb.createSheet("Extrato");
+            Row header = sheet.createRow(0);
+            header.createCell(0).setCellValue(data);
+            header.createCell(1).setCellValue(valor);
+            Cell cell = header.createCell(2);
+            switch (tipo) {
+                case "número" -> cell.setCellValue(12.5);
+                case "data" -> {
+                    CellStyle style = wb.createCellStyle();
+                    style.setDataFormat(wb.getCreationHelper().createDataFormat().getFormat("dd/mm/yyyy"));
+                    cell.setCellStyle(style);
+                    cell.setCellValue(LocalDate.of(2026, 3, 5));
+                }
+                case "lógico" -> cell.setCellValue(true);
+                case "erro" -> cell.setCellErrorValue(FormulaError.DIV0.getCode());
+                case "erro de fórmula" -> cell.setCellFormula("1/0");
+                default -> cell.setCellFormula("2+3");
+            }
+            if (!tipo.equals("fórmula sem resultado")) {
+                wb.getCreationHelper().createFormulaEvaluator().evaluateAll();
+            }
+            Row row = sheet.createRow(1);
+            row.createCell(0).setCellValue("05/03/2026");
+            row.createCell(1).setCellValue(-8);
+            wb.write(out);
+            return new ByteArrayInputStream(out.toByteArray());
+        }
     }
 
     @Test

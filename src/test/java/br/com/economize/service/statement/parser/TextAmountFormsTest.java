@@ -59,8 +59,8 @@ class TextAmountFormsTest {
             combination("LOJA |LOJA 12 ", "NONE|MINUS_AFTER|PLUS_AFTER", "", "1 234,56", ".*"),
             // "LOJA 12 100,00": 100,00 na "LOJA 12", ou 12.100,00
             combination("LOJA 12 ", "NONE|MINUS_AFTER|PLUS_AFTER", "", "100,00|100\\.00|100", ".*"),
-            // "LOJA 12 +100": 12 ou 100
-            combination("LOJA 12 ", "PLUS", "", "100", ".*"));
+            // "-1 234,56": -1 e o saldo, ou -1.234,56
+            combination(".*", "MINUS|LOOSE_MINUS|PLUS", "", "1 234,56", ".*"));
 
     private static Pattern combination(String before, String sign, String currency, String number, String marker) {
         return Pattern.compile("(?:" + before + ")\\|(?:" + sign + ")\\|(?:" + currency.replace("$", "\\$")
@@ -96,7 +96,7 @@ class TextAmountFormsTest {
         }
         assertThat(wrong).isEmpty();
         // os números que a descrição da mudança cita
-        assertThat(List.of(read, refused)).containsExactly(1543, 977);
+        assertThat(List.of(read, refused)).containsExactly(1509, 1011);
     }
 
     private static String outcome(String line) {

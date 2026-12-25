@@ -211,6 +211,27 @@ class CsvParserFormatsTest {
                 .hasMessageContaining("Linha 2");
     }
 
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {
+            "Valor;Descricao;Obs;Data\n-5,00;MERCADO;\"x;01/05/2026\n\n-2,00;CAFE;z\";03/05/2026",
+            "Descricao;Data;Valor\n\"LOJA;01/05/2026;-10,00\n\nPADARIA\";02/05/2026;-20,00",
+            "Descricao;Data;Valor\n\"LOJA;01/05/2026;-10,00\n \nTotal\";02/05/2026;-20,00",
+            "Descricao;Valor;Data\n\"LOJA;-10,00;01/05/2026\nobs\n\nPADARIA\";-20,00;02/05/2026"})
+    @DisplayName("Aspa sem par é vista com linha vazia no meio")
+    void aspaSemParComLinhaVazia(String arquivo) {
+        assertThatThrownBy(() -> ler(arquivo + "\n"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Linha 2")
+                .hasMessageContaining("aspas");
+    }
+
+    @Test
+    @DisplayName("Descrição entre aspas com linha vazia no meio continua uma linha só")
+    void descricaoComLinhaVazia() {
+        assertThat(ler("Descricao;Data;Valor\n\"LOJA\n\nCENTRO\";01/05/2026;-5,00\n")).singleElement()
+                .extracting(ParsedTransaction::getDescription).isEqualTo("LOJA\n\nCENTRO");
+    }
+
     @Test
     @DisplayName("Descrição entre aspas com quebra de linha continua uma linha só")
     void descricaoComQuebraDeLinha() {
@@ -437,6 +458,29 @@ class CsvParserFormatsTest {
     })
     @DisplayName("Milhar e decimal, nas duas escritas")
     void milharEDecimal(String escrito, String esperado) {
+        assertThat(ler("Data;Descrição;Valor\n01/05/2026;X;" + escrito + "\n")).singleElement()
+                .extracting(tx -> tx.getAmount().toPlainString()).isEqualTo(esperado);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"1,234", "100,", "100.", "1.23.456,00", "100R$50", "R$ 100 R$", "1.234.56", "12.345,678",
+            "1234.567", "1 23", "10 0,00", "- -100", "1234567890123456", "1234567890123456,00",
+            "1.234.567.890.123.456,00"})
+    @DisplayName("Número fora da forma, ou maior que a coluna do banco, recusa e diz a linha")
+    void formaErradaRecusa(String escrito) {
+        assertThatThrownBy(() -> ler("Data;Descrição;Valor\n01/05/2026;X;" + escrito + "\n"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Linha 2")
+                .hasMessageContaining(escrito);
+    }
+
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource(delimiter = '|', value = {
+            "1 234,56 | 1234.56", "1 234 | 1234", "100,00 R$ | 100.00", "R$ 100,00 - | -100.00", ",50 | 0.50",
+            "999.999.999.999.999,99 | 999999999999999.99", "123456789012345 | 123456789012345"
+    })
+    @DisplayName("As outras escritas aceitas de uma célula")
+    void formaAceita(String escrito, String esperado) {
         assertThat(ler("Data;Descrição;Valor\n01/05/2026;X;" + escrito + "\n")).singleElement()
                 .extracting(tx -> tx.getAmount().toPlainString()).isEqualTo(esperado);
     }

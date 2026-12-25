@@ -31,6 +31,9 @@ public class TxtParser implements StatementParserStrategy {
     /** Separadores de linha que o {@code readLine} não quebra. */
     private static final Pattern LINE_BREAK = Pattern.compile("[\\u0085\\u2028\\u2029]");
 
+    /** Mais que isto numa linha não é cabeçalho. */
+    private static final int MAX_HEADER_LENGTH = 1000;
+
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("dd/MM/yyyy");
 
     @Override
@@ -45,10 +48,15 @@ public class TxtParser implements StatementParserStrategy {
             String line;
             long lineNumber = 0;
             Map<String, Integer> occurrences = new HashMap<>();
+            CsvParser.HeaderInfo header = null;
             while ((line = reader.readLine()) != null) {
                 lineNumber++;
                 for (String part : LINE_BREAK.split(line)) {
-                    ParsedTransaction tx = parseLine(part, lineNumber, occurrences);
+                    if (part.indexOf('\t') >= 0 && part.length() <= MAX_HEADER_LENGTH) {
+                        CsvParser.HeaderInfo found = CsvParser.tryHeader(part, 0, '\t');
+                        if (found != null) header = found;
+                    }
+                    ParsedTransaction tx = parseLine(part, lineNumber, header, occurrences);
                     if (tx != null) result.add(tx);
                 }
             }
@@ -58,7 +66,8 @@ public class TxtParser implements StatementParserStrategy {
         return result;
     }
 
-    private ParsedTransaction parseLine(String line, long lineNumber, Map<String, Integer> occurrences) {
+    private ParsedTransaction parseLine(String line, long lineNumber, CsvParser.HeaderInfo header,
+                                        Map<String, Integer> occurrences) {
         Matcher start = START.matcher(line);
         if (!start.find()) return null;
         OffsetDateTime parsedDate;
@@ -68,7 +77,7 @@ public class TxtParser implements StatementParserStrategy {
             return null;
         }
         // Data sem valor não é lançamento: período do extrato, agência, taxa
-        TextAmount amount = TextAmount.find(line, start.end(1), lineNumber);
+        TextAmount amount = TextAmount.find(line, start.end(1), amountCell(line, start.group(1), header), lineNumber);
         if (amount == null) return null;
         BigDecimal value = amount.value();
         String desc = line.substring(start.end(1), amount.start()).trim();
@@ -79,6 +88,23 @@ public class TxtParser implements StatementParserStrategy {
                 .description(desc)
                 .date(parsedDate)
                 .build();
+    }
+
+    /**
+     * Onde está o valor na coluna que o cabeçalho nomeia. Só a tabulação separa
+     * colunas sem dúvida, e só com a linha tendo as mesmas colunas do cabeçalho.
+     *
+     * @return -1 quando as colunas do arquivo não dizem
+     */
+    private static int amountCell(String line, String date, CsvParser.HeaderInfo header) {
+        if (header == null) return -1;
+        String[] cells = line.split("\t");
+        if (cells.length != header.columns() || !cells[header.dateIdx()].strip().equals(date)) return -1;
+        String cell = cells[header.amountIdx()];
+        if (cell.isBlank()) return -1;
+        int start = cell.indexOf(cell.strip());
+        for (int i = 0; i < header.amountIdx(); i++) start += cells[i].length() + 1;
+        return start;
     }
 
     /**

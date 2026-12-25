@@ -196,7 +196,10 @@ public class XlsxParser implements StatementParserStrategy {
         if (row == null) return names;
         for (int i = 0; i < row.getLastCellNum(); i++) {
             Cell cell = row.getCell(i);
-            names.add(cell == null ? "" : cell.getStringCellValue().toLowerCase().trim());
+            // nome de coluna é texto: número, data e erro valem como nome vazio
+            boolean named = cell != null && !lacksResult(cell)
+                    && contentType(cell, "o cabeçalho", row.getRowNum() + 1) == CellType.STRING;
+            names.add(named ? cell.getStringCellValue().toLowerCase().trim() : "");
         }
         return names;
     }
@@ -274,8 +277,9 @@ public class XlsxParser implements StatementParserStrategy {
         };
         // A conta em ponto flutuante traz mais casas do que o banco guarda; sem
         // arredondar igual, o reenvio não casaria com a linha já gravada
-        return value == null || value.scale() <= AMOUNT_SCALE
-                ? value : value.setScale(AMOUNT_SCALE, RoundingMode.HALF_UP);
+        if (value != null && value.scale() > AMOUNT_SCALE) value = value.setScale(AMOUNT_SCALE, RoundingMode.HALF_UP);
+        if (value != null && !AmountReader.fits(value)) throw unreadable("o valor", cell, lineNumber);
+        return value;
     }
 
     private String readString(Cell cell) {
