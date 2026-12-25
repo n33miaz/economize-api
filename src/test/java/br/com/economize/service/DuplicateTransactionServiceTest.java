@@ -8,6 +8,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -16,6 +18,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -27,6 +30,7 @@ import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -292,5 +296,160 @@ class DuplicateTransactionServiceTest {
         service.setIgnored(EMAIL, conexao.getId(), false);
 
         assertThat(service.sweep(EMAIL, false).discardedIds()).containsExactly(arquivo.getId());
+    }
+
+    /** A mesma linha de {@link #tx}, com a origem gravada na importação (V41). */
+    private BankTransaction txDe(BankTransaction.ImportSource origem, String valor,
+                                 OffsetDateTime data, UUID conta, String descricao) {
+        BankTransaction linha = tx(valor, data, conta, descricao);
+        linha.setImportSourceStored(origem);
+        return linha;
+    }
+
+    /** O que {@code markAsIgnoredDuplicate} grava no banco, aplicado ao objeto. */
+    private static void descartar(BankTransaction linha) {
+        linha.setIgnored(true);
+        linha.setIgnoredReason(BankTransaction.IgnoredReason.DUPLICATE);
+    }
+
+    @ParameterizedTest(name = "{0} x {1}")
+    @CsvSource({
+            "Pix enviado: ANA, Pix enviado - Bruno",
+            "Compra no debito: PADARIA, Compra no débito - Livraria",
+            "Transferência enviada pelo Pix - Ana, Transferência enviada pelo Pix - Bruno",
+            "Pagamento efetuado: ANA, Pagamento efetuado - Bruno"
+    })
+    @DisplayName("Só palavras genéricas em comum: são dois pagamentos, e os dois ficam")
+    void genericWordsAloneAreNotAPair(String daConexao, String doArquivo) {
+        extrato(List.of(tx("-50.00", DIA_3.plusDays(1), null, doArquivo),
+                tx("-50.00", DIA_3, UUID.randomUUID(), daConexao)));
+
+        assertThat(service.sweep(EMAIL, false).pairs()).isZero();
+        verify(bankTransactionRepository, never()).markAsIgnoredDuplicate(any(), anyCollection());
+    }
+
+    @Test
+    @DisplayName("A linha da conexão que já descartou uma cópia não descarta outra na passada seguinte")
+    void connectorRowIsSpentByThePairOfAnEarlierSweep() {
+        // Dois cafés de verdade, dias 3 e 4; a conexão só trouxe o do dia 4
+        BankTransaction conexao = tx("-5.00", DIA_3.plusDays(1), UUID.randomUUID(), "Compra: CAFE CENTRAL");
+        BankTransaction dia4 = tx("-5.00", DIA_3.plusDays(1), null, "Compra - Cafe Central");
+        BankTransaction dia3 = tx("-5.00", DIA_3, null, "Compra - Cafe Central");
+        extrato(List.of(conexao, dia4, dia3));
+
+        assertThat(service.sweep(EMAIL, false).discardedIds()).containsExactly(dia4.getId());
+        descartar(dia4);
+
+        assertThat(service.sweep(EMAIL, false).pairs()).isZero();
+        assertThat(dia3.isIgnored()).isFalse();
+    }
+
+    @Test
+    @DisplayName("Cada cópia descartada gasta uma linha da conexão, mesmo quando as duas disputam a mesma")
+    void everyDiscardedCopySpendsItsOwnConnectorRow() {
+        // O arquivo carimba um dia depois: 3 com 4 e 4 com 5. A cópia do dia 4
+        // também alcança a conexão do dia 4, que é a única que serve à do dia 5
+        UUID conta = UUID.randomUUID();
+        BankTransaction copia4 = tx("-5.00", DIA_3.plusDays(1), null, "Compra - Cafe Central");
+        BankTransaction copia5 = tx("-5.00", DIA_3.plusDays(2), null, "Compra - Cafe Central");
+        descartar(copia4);
+        descartar(copia5);
+        BankTransaction outroCafe = tx("-5.00", DIA_3.minusDays(1), null, "Compra - Cafe Central");
+        extrato(List.of(copia4, copia5,
+                tx("-5.00", DIA_3.plusDays(1), conta, "Compra: CAFE CENTRAL"),
+                tx("-5.00", DIA_3, conta, "Compra: CAFE CENTRAL"), outroCafe));
+
+        assertThat(service.sweep(EMAIL, false).pairs()).isZero();
+    }
+
+    @Test
+    @DisplayName("Uma cópia descartada gasta só uma linha da conexão: a outra ainda acha o par dela")
+    void aDiscardedCopySpendsOnlyOneConnectorRow() {
+        UUID conta = UUID.randomUUID();
+        BankTransaction descartada = tx("-5.00", DIA_3, null, "Compra - Cafe Central");
+        descartar(descartada);
+        BankTransaction nova = tx("-5.00", DIA_3.plusDays(1), null, "Compra - Cafe Central");
+        extrato(List.of(nova, tx("-5.00", DIA_3.plusDays(1), conta, "Compra: CAFE CENTRAL"),
+                tx("-5.00", DIA_3, conta, "Compra: CAFE CENTRAL"), descartada));
+
+        assertThat(service.sweep(EMAIL, false).discardedIds()).containsExactly(nova.getId());
+    }
+
+    @Test
+    @DisplayName("Arquivo com conta atribuída continua sendo arquivo: pareia com a conexão da mesma conta")
+    void fileRowWithAccountPairsWithTheConnectorOfThatAccount() {
+        UUID conta = UUID.randomUUID();
+        BankTransaction conexao = txDe(BankTransaction.ImportSource.CONNECTION, "-30.00", DIA_3, conta,
+                "Compra: MERCADO EXEMPLO");
+        BankTransaction arquivo = txDe(BankTransaction.ImportSource.FILE, "-30.00", DIA_3.plusDays(1), conta,
+                "Compra - Mercado Exemplo");
+        extrato(List.of(arquivo, conexao));
+
+        DuplicateTransactionService.Outcome out = service.sweep(EMAIL, false);
+
+        assertThat(out.details()).singleElement().satisfies(par -> {
+            assertThat(par.kept()).isEqualTo(conexao.getId());
+            assertThat(par.ignoredId()).isEqualTo(arquivo.getId());
+        });
+        assertThat(marcadas()).containsExactly(arquivo.getId());
+    }
+
+    @Test
+    @DisplayName("Duas contas conhecidas e diferentes nunca são a mesma transação")
+    void rowsOfDifferentKnownAccountsAreNotAPair() {
+        extrato(List.of(
+                txDe(BankTransaction.ImportSource.FILE, "-30.00", DIA_3.plusDays(1), UUID.randomUUID(),
+                        "Compra - Mercado Exemplo"),
+                txDe(BankTransaction.ImportSource.CONNECTION, "-30.00", DIA_3, UUID.randomUUID(),
+                        "Compra: MERCADO EXEMPLO")));
+
+        assertThat(service.sweep(EMAIL, false).pairs()).isZero();
+    }
+
+    @Test
+    @DisplayName("Dois arquivos não são par, mesmo quando só um deles tem conta")
+    void fileRowWithAccountIsNotTheConnectorSide() {
+        extrato(List.of(
+                txDe(BankTransaction.ImportSource.FILE, "-30.00", DIA_3, UUID.randomUUID(),
+                        "Compra - Mercado Exemplo"),
+                txDe(BankTransaction.ImportSource.FILE, "-30.00", DIA_3.plusDays(1), null,
+                        "Compra - Mercado Exemplo")));
+
+        assertThat(service.sweep(EMAIL, false).pairs()).isZero();
+    }
+
+    @Test
+    @DisplayName("Uma passada lê o extrato uma vez e grava uma vez, com qualquer número de linhas")
+    void aSweepReadsTheStatementOnce() {
+        UUID conta = UUID.randomUUID();
+        List<BankTransaction> linhas = new ArrayList<>();
+        for (int i = 0; i < 40; i++) {
+            OffsetDateTime dia = DIA_3.plusDays(3L * i);
+            BankTransaction copia = tx("-7.00", dia, null, "Compra - Loja Exemplo");
+            if (i % 2 == 0) descartar(copia);
+            linhas.add(copia);
+            linhas.add(tx("-7.00", dia, conta, "Compra: LOJA EXEMPLO"));
+        }
+        extrato(linhas);
+
+        assertThat(service.sweep(EMAIL, false).pairs()).isEqualTo(20);
+
+        verify(bankTransactionRepository).findAllByUserIdOrderByDateDesc(user.getId());
+        assertThat(marcadas()).hasSize(20);
+        verifyNoMoreInteractions(bankTransactionRepository);
+    }
+
+    @Test
+    @DisplayName("Na janela, o recorte alcança a cópia descartada que já gastou a linha da borda")
+    void windowReachesTheDiscardedCopyOfTheBorderRow() {
+        HygieneWindow janela = new HygieneWindow(DIA_3, DIA_3);
+        when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user));
+
+        service.sweep(EMAIL, false, janela);
+
+        // importada em D, conexão em D±1, cópia já descartada dela em D±2
+        verify(bankTransactionRepository)
+                .findAllByUserIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(
+                        user.getId(), janela.from(2), janela.until(2));
     }
 }
