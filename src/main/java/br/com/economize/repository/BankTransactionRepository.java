@@ -394,7 +394,7 @@ public interface BankTransactionRepository extends JpaRepository<BankTransaction
               and t.refunded = false
               and t.ignored = false
               and t.date >= :start and t.date < :end
-            order by t.date asc
+            order by t.date asc, t.id asc
             """)
     List<BankTransaction> findUnmarkedByAmountInWindow(@Param("userId") UUID userId,
                                                        @Param("amount") java.math.BigDecimal amount,
