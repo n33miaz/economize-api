@@ -7,6 +7,9 @@ import br.com.economize.security.SecretCipher;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -60,8 +63,43 @@ class AiChatCallerFactoryTest {
     }
 
     private AiChatCallerFactory factory(SecretCipher cipher, String serverApiKey) {
-        return new AiChatCallerFactory(repository, cipher, properties, httpClient, "https://example.test/server/",
-                "/chat/completions", "gemini-3.5-flash", 0.7, "low", serverApiKey);
+        return factory(cipher, serverApiKey, "https://example.test/server/", "/chat/completions");
+    }
+
+    private AiChatCallerFactory factory(SecretCipher cipher, String serverApiKey, String baseUrl, String path) {
+        return new AiChatCallerFactory(repository, cipher, properties, httpClient, baseUrl, path,
+                "gemini-3.5-flash", 0.7, "low", serverApiKey);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "https://example.test/openai,  chat/completions",
+            "https://example.test/openai,  /chat/completions",
+            "https://example.test/openai/, chat/completions",
+            "https://example.test/openai/, /chat/completions"
+    })
+    @DisplayName("Server address: base and path are joined by exactly one slash")
+    void shouldJoinServerAddressWithOneSlash(String baseUrl, String path) {
+        when(repository.findByUserId(user.getId())).thenReturn(Optional.empty());
+        when(httpClient.complete(any(), anyString(), anyList(), anyString(), any())).thenReturn("ok");
+
+        factory(new SecretCipher(KEY_1, "k1", ""), "server", baseUrl, path)
+                .resolve(user, true).orElseThrow().complete("s", "u");
+
+        ArgumentCaptor<AiCallTarget> target = ArgumentCaptor.forClass(AiCallTarget.class);
+        verify(httpClient).complete(target.capture(), anyString(), anyList(), anyString(), any());
+        assertThat(target.getValue().endpoint()).isEqualTo("https://example.test/openai/chat/completions");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "example.test/openai", "/openai", "ftp://example.test/openai", "https://exa mple.test"})
+    @DisplayName("Server address: a base-url that is not an absolute http(s) address stops the startup")
+    void shouldRejectInvalidServerAddressAtStartup(String baseUrl) {
+        SecretCipher cipher = new SecretCipher(KEY_1, "k1", "");
+
+        assertThatThrownBy(() -> factory(cipher, "server", baseUrl, "/chat/completions"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("spring.ai.openai.base-url");
     }
 
     @Test

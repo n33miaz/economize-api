@@ -61,8 +61,10 @@ public class AiChatCallerFactory {
         this.cipher = cipher;
         this.properties = properties;
         this.httpClient = httpClient;
-        this.serverTarget = new AiCallTarget(null, serverModel,
-                serverBaseUrl.replaceAll("/+$", "") + serverPath, serverApiKey, null,
+        String serverEndpoint = serverBaseUrl.replaceAll("/+$", "")
+                + (serverPath.startsWith("/") ? "" : "/") + serverPath;
+        AiProviderProperties.requireAbsoluteUrl("spring.ai.openai.base-url", serverEndpoint);
+        this.serverTarget = new AiCallTarget(null, serverModel, serverEndpoint, serverApiKey, null,
                 new AiCallTarget.ServerOptions(serverTemperature, serverEffort));
         this.serverKeyConfigured = serverApiKey != null
                 && !serverApiKey.isBlank()
