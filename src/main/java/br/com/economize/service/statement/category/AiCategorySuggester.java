@@ -7,7 +7,6 @@ import br.com.economize.service.ai.AiChatCallerFactory;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.ai.chat.prompt.SystemPromptTemplate;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -120,7 +119,8 @@ public class AiCategorySuggester {
                     Se não tiver confiança razoável em alguma descrição, omita a chave.
                     """;
 
-            String systemPrompt = new SystemPromptTemplate(systemText).render(Map.of("catalog", catalogText));
+            // o prompt só tem quebra de linha simples; o \r de um nome importado sai
+            String systemPrompt = systemText.replace("{catalog}", catalogText.replace("\r", ""));
             String reply = caller.complete(systemPrompt, "Descrições:\n" + descriptionsText);
             Map<String, String> parsed = parseJson(reply);
 

@@ -2,6 +2,7 @@ package br.com.economize.service.ai;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -16,6 +17,8 @@ import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -46,7 +49,8 @@ class OpenAiCompatibleChatClientTest {
                     .body(body)
                     .build());
         };
-        return new OpenAiCompatibleChatClient(WebClient.builder().exchangeFunction(exchange).build());
+        return new OpenAiCompatibleChatClient(WebClient.builder().exchangeFunction(exchange).build(),
+                        TIMEOUT, TIMEOUT);
     }
 
     @Test
@@ -118,13 +122,35 @@ class OpenAiCompatibleChatClientTest {
     void shouldClassifyNetworkFailure() {
         ExchangeFunction exchange = request -> Mono.error(new java.net.ConnectException("connection refused"));
         OpenAiCompatibleChatClient client =
-                new OpenAiCompatibleChatClient(WebClient.builder().exchangeFunction(exchange).build());
+                new OpenAiCompatibleChatClient(WebClient.builder().exchangeFunction(exchange).build(),
+                        TIMEOUT, TIMEOUT);
 
         AiProviderException erro = catchThrowableOfType(
                 () -> client.complete(target(null), "s", "u", TIMEOUT), AiProviderException.class);
 
         assertThat(erro).isNotNull();
         assertThat(erro.getReason()).isEqualTo(AiProviderException.Reason.NETWORK);
+    }
+
+    @Test
+    @Timeout(value = 20, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    @DisplayName("Server key: a request the other side stops reading ends in the configured limit")
+    void shouldLimitTheWrite() throws Exception {
+        // accepts the connection (queue of the socket) and never reads from it
+        try (ServerSocket silent = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            OpenAiCompatibleChatClient client = new OpenAiCompatibleChatClient(WebClient.create(),
+                    TIMEOUT, Duration.ofMillis(500));
+            AiCallTarget target = new AiCallTarget(null, "server-model",
+                    "http://127.0.0.1:" + silent.getLocalPort() + "/chat/completions", CHAVE, null,
+                    new AiCallTarget.ServerOptions(0.7, null));
+            String largerThanTheSocketBuffers = "x".repeat(16 * 1024 * 1024);
+
+            AiProviderException erro = catchThrowableOfType(
+                    () -> client.complete(target, "s", largerThanTheSocketBuffers, null), AiProviderException.class);
+
+            assertThat(erro).isNotNull();
+            assertThat(erro.getReason()).isEqualTo(AiProviderException.Reason.NETWORK);
+        }
     }
 
     @Test

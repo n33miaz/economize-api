@@ -86,10 +86,10 @@ import java.util.stream.Collectors;
  * <p><b>Sobre os endpoints.</b> Todos apontam para o caminho compatível com a
  * API da OpenAI. No caso da Anthropic isso é uma CAMADA DE COMPATIBILIDADE, não
  * a API nativa: ela cobre o que este produto usa (uma pergunta, uma resposta em
- * texto, sem ferramentas nem streaming), e a alternativa seria trazer o starter
- * {@code spring-ai-anthropic} só por causa dela. A Anthropic posiciona essa
- * camada como auxílio de migração, não como superfície de produção, então ela
- * pode mudar sem aviso — e o plano de conserto continua sendo local e barato:
+ * texto, sem ferramentas nem streaming), e a alternativa seria um segundo
+ * cliente só por causa dela. A Anthropic posiciona essa camada
+ * como auxílio de migração, não como superfície de produção, então ela pode
+ * mudar sem aviso — e o plano de conserto continua sendo local e barato:
  * trocar a URL (por property, sem deploy) e, se o formato do corpo também mudar,
  * ensinar {@link OpenAiCompatibleChatClient} a falar o nativo. Nenhum dos outros
  * três provedores é afetado por esse conserto.
@@ -239,7 +239,7 @@ public class AiProviderProperties {
                 dedupe(models),
                 maxTokens,
                 dedupe(retired));
-        requireAbsoluteUrl(provider, merged.endpoint());
+        requireAbsoluteUrl(field(provider, "endpoint"), merged.endpoint());
         if (merged.retiredModels().contains(merged.defaultModel())) {
             // o padrão é para onde o aposentado cai; aposentar o próprio padrão
             // mandaria todo mundo para um modelo que o provedor já recusa
@@ -278,17 +278,17 @@ public class AiProviderProperties {
         return cleaned;
     }
 
-    private void requireAbsoluteUrl(AiProvider provider, String endpoint) {
+    static void requireAbsoluteUrl(String property, String endpoint) {
         URI uri;
         try {
             uri = URI.create(endpoint);
         } catch (IllegalArgumentException e) {
-            throw new IllegalStateException(field(provider, "endpoint") + ": não é uma URL válida");
+            throw new IllegalStateException(property + ": não é uma URL válida");
         }
         if (!uri.isAbsolute() || !("http".equals(uri.getScheme()) || "https".equals(uri.getScheme()))) {
             // o cliente de IA usa a URL inteira, sem base nem template por cima:
             // endpoint relativo viraria erro de transporte estranho em runtime
-            throw new IllegalStateException(field(provider, "endpoint")
+            throw new IllegalStateException(property
                     + ": precisa ser uma URL absoluta http(s), com o caminho completo do chat completions");
         }
     }
