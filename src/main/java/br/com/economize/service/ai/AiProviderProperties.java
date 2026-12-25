@@ -86,10 +86,10 @@ import java.util.stream.Collectors;
  * <p><b>Sobre os endpoints.</b> Todos apontam para o caminho compatível com a
  * API da OpenAI. No caso da Anthropic isso é uma CAMADA DE COMPATIBILIDADE, não
  * a API nativa: ela cobre o que este produto usa (uma pergunta, uma resposta em
- * texto, sem ferramentas nem streaming), e a alternativa seria trazer o starter
- * {@code spring-ai-anthropic} só por causa dela. A Anthropic posiciona essa
- * camada como auxílio de migração, não como superfície de produção, então ela
- * pode mudar sem aviso — e o plano de conserto continua sendo local e barato:
+ * texto, sem ferramentas nem streaming), e a alternativa seria um segundo
+ * cliente só por causa dela. A Anthropic posiciona essa camada
+ * como auxílio de migração, não como superfície de produção, então ela pode
+ * mudar sem aviso — e o plano de conserto continua sendo local e barato:
  * trocar a URL (por property, sem deploy) e, se o formato do corpo também mudar,
  * ensinar {@link OpenAiCompatibleChatClient} a falar o nativo. Nenhum dos outros
  * três provedores é afetado por esse conserto.

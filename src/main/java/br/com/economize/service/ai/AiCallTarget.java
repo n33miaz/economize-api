@@ -9,9 +9,30 @@ package br.com.economize.service.ai;
  * claro. Bastaria um {@code log.debug("target={}", target)} distraído, ou a
  * inclusão do objeto numa mensagem de exceção, para o segredo do usuário ir
  * parar no log estruturado. Aqui ele nunca vai.
+ *
+ * @param server ajustes que só a chave do servidor manda; nulo quando a chave é
+ *               do usuário
  */
 public record AiCallTarget(AiProvider provider, String model, String endpoint,
-                           String apiKey, Integer maxTokens) {
+                           String apiKey, Integer maxTokens, ServerOptions server) {
+
+    /** {@code reasoningEffort} nulo não é enviado. */
+    public record ServerOptions(double temperature, String reasoningEffort) {
+    }
+
+    /** Chamada na chave do usuário. */
+    public AiCallTarget(AiProvider provider, String model, String endpoint, String apiKey, Integer maxTokens) {
+        this(provider, model, endpoint, apiKey, maxTokens, null);
+    }
+
+    public boolean userOwned() {
+        return server == null;
+    }
+
+    /** Nome para o log, sem segredo. */
+    String label() {
+        return userOwned() ? provider.name() : "do servidor";
+    }
 
     @Override
     public String toString() {

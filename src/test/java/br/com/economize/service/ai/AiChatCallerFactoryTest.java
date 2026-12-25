@@ -8,23 +8,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.chat.prompt.Prompt;
-import org.springframework.ai.retry.NonTransientAiException;
-import org.springframework.ai.retry.TransientAiException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.http.HttpStatus;
-import org.springframework.mock.http.client.MockClientHttpResponse;
-import org.springframework.web.client.ResponseErrorHandler;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -53,19 +44,14 @@ class AiChatCallerFactoryTest {
     @Autowired
     private AiProviderProperties properties;
 
-    @Autowired
-    private ResponseErrorHandler responseErrorHandler;
-
     private UserAiSettingsRepository repository;
     private OpenAiCompatibleChatClient httpClient;
-    private ChatClient serverChatClient;
     private User user;
 
     @BeforeEach
     void setUp() {
         repository = mock(UserAiSettingsRepository.class);
         httpClient = mock(OpenAiCompatibleChatClient.class);
-        serverChatClient = mock(ChatClient.class);
         user = User.builder().id(UUID.randomUUID()).email("dono@economize.app").build();
     }
 
@@ -74,10 +60,8 @@ class AiChatCallerFactoryTest {
     }
 
     private AiChatCallerFactory factory(SecretCipher cipher, String serverApiKey) {
-        ChatClient.Builder builder = mock(ChatClient.Builder.class);
-        when(builder.build()).thenReturn(serverChatClient);
-        return new AiChatCallerFactory(repository, cipher, properties, httpClient, builder,
-                "gemini-3.5-flash", serverApiKey);
+        return new AiChatCallerFactory(repository, cipher, properties, httpClient, "https://example.test/server/",
+                "/chat/completions", "gemini-3.5-flash", 0.7, "low", serverApiKey);
     }
 
     @Test
@@ -140,25 +124,6 @@ class AiChatCallerFactoryTest {
         assertThat(caller.get().userOwned()).isFalse();
         assertThat(caller.get().describe()).contains("servidor").contains("gemini-3.5-flash");
         verifyNoInteractions(httpClient);
-    }
-
-    @Test
-    @DisplayName("Resposta nula do Gemini pelo servidor vira falha classificada, nunca Mono vazio")
-    void shouldRejectEmptyServerResponse() {
-        when(repository.findByUserId(user.getId())).thenReturn(Optional.empty());
-        ChatClient.ChatClientRequestSpec request = mock(ChatClient.ChatClientRequestSpec.class);
-        ChatClient.CallResponseSpec response = mock(ChatClient.CallResponseSpec.class);
-        when(serverChatClient.prompt(any(Prompt.class))).thenReturn(request);
-        when(request.call()).thenReturn(response);
-        when(response.content()).thenReturn(null);
-        AiChatCallerFactory factory = factory(new SecretCipher(KEY_1, "k1", ""));
-
-        AiProviderException error = catchThrowableOfType(
-                () -> factory.resolve(user, true).orElseThrow().complete("sistema", "pergunta"),
-                AiProviderException.class);
-
-        assertThat(error).hasMessage(AiProviderException.EMPTY_RESPONSE_MESSAGE);
-        assertThat(error.getReason()).isEqualTo(AiProviderException.Reason.PROVIDER);
     }
 
     @Test
@@ -244,98 +209,6 @@ class AiChatCallerFactoryTest {
         AiCallTarget alvo = factory.targetFor(user, settingsWith(cipher, AiProvider.ANTHROPIC, "claude-sonnet-4-5"));
 
         assertThat(alvo.model()).isEqualTo("claude-sonnet-4-5");
-    }
-
-    /**
-     * Monta a exceção pelo MESMO {@code ResponseErrorHandler} que o Spring AI
-     * pluga no RestClient em produção: se o formato da mensagem mudar numa
-     * atualização, este teste quebra em vez de o 500 genérico voltar calado.
-     */
-    private RuntimeException springAiFailure(HttpStatus status, String body) throws Exception {
-        MockClientHttpResponse response = new MockClientHttpResponse(
-                body.getBytes(StandardCharsets.UTF_8), status);
-        try {
-            responseErrorHandler.handleError(response);
-        } catch (RuntimeException e) {
-            return e;
-        }
-        throw new AssertionError("o handler do Spring AI não levantou nada para " + status);
-    }
-
-    private AiProviderException serverFailure(RuntimeException cause) {
-        when(repository.findByUserId(user.getId())).thenReturn(Optional.empty());
-        ChatClient.ChatClientRequestSpec request = mock(ChatClient.ChatClientRequestSpec.class);
-        when(serverChatClient.prompt(any(Prompt.class))).thenReturn(request);
-        when(request.call()).thenThrow(cause);
-        AiChatCallerFactory factory = factory(new SecretCipher(KEY_1, "k1", ""));
-        return catchThrowableOfType(
-                () -> factory.resolve(user, true).orElseThrow().complete("sistema", "pergunta"),
-                AiProviderException.class);
-    }
-
-    @Test
-    @DisplayName("404 do modelo aposentado na chave do servidor vira MODEL, não 500 genérico")
-    void serverModelNotFoundShouldBeClassified() throws Exception {
-        RuntimeException cause = springAiFailure(HttpStatus.NOT_FOUND,
-                "{\"error\":{\"message\":\"This model models/gemini-2.0-flash is no longer available.\"}}");
-        assertThat(cause).isInstanceOf(NonTransientAiException.class);
-
-        AiProviderException error = serverFailure(cause);
-
-        assertThat(error.getReason()).isEqualTo(AiProviderException.Reason.MODEL);
-        assertThat(error.getMessage()).contains("modelo").doesNotContain("gemini-2.0-flash");
-    }
-
-    @Test
-    @DisplayName("Tempo esgotado no meio da leitura vira NETWORK, não 'formato inesperado'")
-    void serverReadTimeoutShouldBeNetwork() {
-        AiProviderException erro = serverFailure(
-                new org.springframework.http.converter.HttpMessageNotReadableException("I/O error",
-                        new java.net.SocketTimeoutException("Read timed out"),
-                        mock(org.springframework.http.HttpInputMessage.class)));
-        assertThat(erro.getReason()).isEqualTo(AiProviderException.Reason.NETWORK);
-        assertThat(erro.getMessage()).contains("demorou");
-    }
-
-    @Test
-    @DisplayName("Resposta fora do contrato (HTML de proxy, JSON quebrado) vira PROVIDER, não 500")
-    void serverUnparseableReplyShouldBeClassified() {
-        AiProviderException html = serverFailure(new org.springframework.web.client.UnknownContentTypeException(
-                String.class, org.springframework.http.MediaType.TEXT_HTML, HttpStatus.OK, "OK",
-                new org.springframework.http.HttpHeaders(), "<html>proxy</html>".getBytes()));
-        assertThat(html.getReason()).isEqualTo(AiProviderException.Reason.PROVIDER);
-        assertThat(html.getMessage()).doesNotContain("proxy");
-
-        AiProviderException quebrado = serverFailure(
-                new org.springframework.http.converter.HttpMessageNotReadableException("JSON truncado",
-                        mock(org.springframework.http.HttpInputMessage.class)));
-        assertThat(quebrado.getReason()).isEqualTo(AiProviderException.Reason.PROVIDER);
-        assertThat(quebrado.getMessage()).doesNotContain("truncado");
-    }
-
-    @Test
-    @DisplayName("503 do provedor na chave do servidor vira PROVIDER")
-    void serverUnavailableShouldBeClassified() throws Exception {
-        RuntimeException cause = springAiFailure(HttpStatus.SERVICE_UNAVAILABLE, "{\"error\":\"overloaded\"}");
-        assertThat(cause).isInstanceOf(TransientAiException.class);
-
-        AiProviderException error = serverFailure(cause);
-
-        assertThat(error.getReason()).isEqualTo(AiProviderException.Reason.PROVIDER);
-    }
-
-    @Test
-    @DisplayName("401/403 viram AUTH e 429 vira RATE_LIMIT, sem ecoar o corpo do provedor")
-    void serverAuthAndQuotaShouldBeClassified() throws Exception {
-        assertThat(serverFailure(springAiFailure(HttpStatus.UNAUTHORIZED, "{\"segredo\":\"x\"}")).getReason())
-                .isEqualTo(AiProviderException.Reason.AUTH);
-        assertThat(AiChatCallerFactory.classifyServerFailure(
-                springAiFailure(HttpStatus.FORBIDDEN, "nao")).getReason())
-                .isEqualTo(AiProviderException.Reason.AUTH);
-        AiProviderException quota = AiChatCallerFactory.classifyServerFailure(
-                springAiFailure(HttpStatus.TOO_MANY_REQUESTS, "{\"segredo\":\"quota\"}"));
-        assertThat(quota.getReason()).isEqualTo(AiProviderException.Reason.RATE_LIMIT);
-        assertThat(quota.getMessage()).doesNotContain("segredo");
     }
 
     @Test

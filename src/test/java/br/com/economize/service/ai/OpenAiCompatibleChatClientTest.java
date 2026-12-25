@@ -46,7 +46,8 @@ class OpenAiCompatibleChatClientTest {
                     .body(body)
                     .build());
         };
-        return new OpenAiCompatibleChatClient(WebClient.builder().exchangeFunction(exchange).build());
+        return new OpenAiCompatibleChatClient(WebClient.builder().exchangeFunction(exchange).build(),
+                        TIMEOUT, TIMEOUT);
     }
 
     @Test
@@ -118,7 +119,8 @@ class OpenAiCompatibleChatClientTest {
     void shouldClassifyNetworkFailure() {
         ExchangeFunction exchange = request -> Mono.error(new java.net.ConnectException("connection refused"));
         OpenAiCompatibleChatClient client =
-                new OpenAiCompatibleChatClient(WebClient.builder().exchangeFunction(exchange).build());
+                new OpenAiCompatibleChatClient(WebClient.builder().exchangeFunction(exchange).build(),
+                        TIMEOUT, TIMEOUT);
 
         AiProviderException erro = catchThrowableOfType(
                 () -> client.complete(target(null), "s", "u", TIMEOUT), AiProviderException.class);
