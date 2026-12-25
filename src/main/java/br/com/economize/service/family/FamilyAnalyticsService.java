@@ -276,7 +276,10 @@ public class FamilyAnalyticsService {
                     agg.income, agg.expense, agg.count));
         }
         slices.sort(Comparator.comparing(FamilyAnalyticsResponse.CategorySlice::expense).reversed()
-                .thenComparing(FamilyAnalyticsResponse.CategorySlice::income, Comparator.reverseOrder()));
+                .thenComparing(FamilyAnalyticsResponse.CategorySlice::income, Comparator.reverseOrder())
+                // a soma vem do banco sem ordem: o id desempata, como na análise pessoal
+                .thenComparing(FamilyAnalyticsResponse.CategorySlice::categoryId,
+                        Comparator.nullsLast(Comparator.naturalOrder())));
         return slices;
     }
 

@@ -27,7 +27,9 @@ import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -199,6 +201,47 @@ class FamilyAnalyticsServiceTest {
                         org.assertj.core.groups.Tuple.tuple("Alimentação", new BigDecimal("500.00")),
                         org.assertj.core.groups.Tuple.tuple("Pets", new BigDecimal("80.00")),
                         org.assertj.core.groups.Tuple.tuple("Sem categoria", BigDecimal.ZERO));
+    }
+
+    @Test
+    @DisplayName("Categorias empatadas saem na mesma ordem, venham as somas como vierem")
+    void empatadasNaoTrocamDeLugar() {
+        // Saúde (com a filha), Alimentação e "Sem categoria" empatam em despesa e receita
+        List<BankTransactionRepository.CategoryTotal> daAna = List.of(
+                new Row(null, "DEBIT", new BigDecimal("-90.00"), 1),
+                new Row(saude.getId(), "DEBIT", new BigDecimal("-60.00"), 1),
+                new Row(farmacia.getId(), "DEBIT", new BigDecimal("-30.00"), 1),
+                new Row(alimentacao.getId(), "DEBIT", new BigDecimal("-90.00"), 1));
+        // As duas da Bia têm despesa zero e a mesma receita
+        List<BankTransactionRepository.CategoryTotal> daBia = List.of(
+                new Row(petsDaBia.getId(), "CREDIT", new BigDecimal("15.00"), 1),
+                new Row(UUID.randomUUID(), "CREDIT", new BigDecimal("15.00"), 1));
+
+        somas(daAna, daBia);
+        FamilyAnalyticsResponse response = service.monthly(ANA, JULHO);
+        somas(aoContrario(daAna), aoContrario(daBia));
+        FamilyAnalyticsResponse oposta = service.monthly(ANA, JULHO);
+
+        assertThat(oposta.members().get(0)).isEqualTo(response.members().get(0));
+        assertThat(oposta.members().get(1)).isEqualTo(response.members().get(1));
+        assertThat(oposta.combined()).isEqualTo(response.combined());
+        assertThat(response.combined().categories()).hasSize(5);
+        // sem id para desempatar, "Sem categoria" fecha o grupo dela
+        assertThat(response.combined().categories().get(2).categoryId()).isNull();
+    }
+
+    private void somas(List<BankTransactionRepository.CategoryTotal> daAna,
+                       List<BankTransactionRepository.CategoryTotal> daBia) {
+        when(bankTransactionRepository.sumByCategoryShared(eq(ana.getId()), any(), any(),
+                anyCollection(), anyCollection(), anyBoolean())).thenReturn(daAna);
+        when(bankTransactionRepository.sumByCategoryShared(eq(bia.getId()), any(), any(),
+                anyCollection(), anyCollection(), anyBoolean())).thenReturn(daBia);
+    }
+
+    private static <T> List<T> aoContrario(List<T> linhas) {
+        List<T> copia = new ArrayList<>(linhas);
+        Collections.reverse(copia);
+        return copia;
     }
 
     @Test

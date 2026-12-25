@@ -53,6 +53,12 @@ public class AnalyticsService {
     private static final EnumSet<BankTransaction.ReviewStatus> PENDING =
             EnumSet.of(BankTransaction.ReviewStatus.SUGGESTED, BankTransaction.ReviewStatus.UNCATEGORIZED);
 
+    /** Maior gasto primeiro. A soma vem do banco sem ordem: o id desempata, e "Sem categoria" fecha o empate. */
+    private static final Comparator<MonthlyAnalyticsResponse.CategorySlice> BY_EXPENSE = Comparator
+            .comparing(MonthlyAnalyticsResponse.CategorySlice::expenseTotal, Comparator.reverseOrder())
+            .thenComparing(MonthlyAnalyticsResponse.CategorySlice::categoryId,
+                    Comparator.nullsLast(Comparator.naturalOrder()));
+
     private final BankTransactionRepository bankTransactionRepository;
     private final CategoryRepository categoryRepository;
     private final UserRepository userRepository;
@@ -223,12 +229,12 @@ public class AnalyticsService {
                         rootId != null && catalog.get(rootId) != null ? catalog.get(rootId).getSystemKey() : null,
                         false, own.expense, own.income, own.count, BigDecimal.ZERO, null, List.of()));
             }
-            children.sort(Comparator.comparing(MonthlyAnalyticsResponse.CategorySlice::expenseTotal).reversed());
+            children.sort(BY_EXPENSE);
 
             CategoryAgg prevRoot = previousRootAgg(rootId, previous, catalog);
             roots.add(slice(rootId, entry.getValue(), prevRoot, catalog, children));
         }
-        roots.sort(Comparator.comparing(MonthlyAnalyticsResponse.CategorySlice::expenseTotal).reversed());
+        roots.sort(BY_EXPENSE);
         return roots;
     }
 
