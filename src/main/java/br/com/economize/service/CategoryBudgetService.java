@@ -2,7 +2,6 @@ package br.com.economize.service;
 
 import br.com.economize.dto.analytics.AnalysisWindow;
 import br.com.economize.exception.ResourceNotFoundException;
-import br.com.economize.model.BankTransaction;
 import br.com.economize.model.Category;
 import br.com.economize.model.CategoryBudget;
 import br.com.economize.model.User;
@@ -129,18 +128,15 @@ public class CategoryBudgetService {
         // avisava estouro, enquanto a Análise mostrava o pai cheio
         Map<UUID, BigDecimal> gastoExato = new HashMap<>();
         Map<UUID, BigDecimal> gastoPelaRaiz = new HashMap<>();
-        for (BankTransaction tx : bankTransactionRepository
-                .findAllByUserIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(
-                        user.getId(), window.startInstant(), window.endExclusiveInstant())) {
-            // As mesmas exclusões de toda soma do app
-            if (!tx.countsInTotals()) continue;
-            if (tx.getAmount().signum() >= 0 || tx.getCategoryId() == null) continue;
-            // O teto compara com o que a compra custou de fato: estorno parcial
-            // abate (V40), como em toda soma do app
-            BigDecimal valor = tx.getNetAmount().abs();
-            gastoExato.merge(tx.getCategoryId(), valor, BigDecimal::add);
+        // Somado no banco, com as mesmas exclusões de toda soma do app e com o
+        // que a compra custou de fato: estorno parcial abate (V40)
+        for (Object[] linha : bankTransactionRepository.sumSpentByCategory(
+                user.getId(), window.startInstant(), window.endExclusiveInstant())) {
+            UUID categoryId = (UUID) linha[0];
+            BigDecimal valor = ((BigDecimal) linha[1]).abs();
+            gastoExato.merge(categoryId, valor, BigDecimal::add);
             // A raiz pela MESMA regra da Análise, para os dois números baterem
-            gastoPelaRaiz.merge(AnalyticsService.rootIdOf(tx.getCategoryId(), catalogo),
+            gastoPelaRaiz.merge(AnalyticsService.rootIdOf(categoryId, catalogo),
                     valor, BigDecimal::add);
         }
 

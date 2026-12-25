@@ -643,6 +643,103 @@ class BankTransactionRepositoryTest {
         assertThat(relida(intocada).isFamilyTransfer()).isFalse();
     }
 
+    // ------------------------------------------------- somas e recortes no banco
+
+    private static final OffsetDateTime JULHO = OffsetDateTime.of(2026, 7, 1, 0, 0, 0, 0, ZoneOffset.UTC);
+    private static final OffsetDateTime AGOSTO = JULHO.plusMonths(1);
+
+    private BankTransaction na(UUID categoria, String valor, String abatido) {
+        BankTransaction tx = transacao(dono, valor, JULHO_10);
+        tx.setCategoryId(categoria);
+        tx.setRefundedAmount(new BigDecimal(abatido));
+        return tx;
+    }
+
+    /** Uma linha de cada tipo que nenhuma soma do app conta. */
+    private void linhasQueNaoContam(UUID categoria) {
+        na(categoria, "-1000.00", "0").setIgnored(true);
+        na(categoria, "-1000.00", "0").setInternalTransfer(true);
+        na(categoria, "-1000.00", "0").setRefunded(true);
+    }
+
+    @Test
+    @DisplayName("Gasto por categoria: líquido de estorno, com piso em zero por linha, só despesa que conta")
+    void somaDoTetoPorCategoria() {
+        UUID mercado = UUID.randomUUID();
+        UUID lazer = UUID.randomUUID();
+        na(mercado, "-100.37", "20.15");
+        na(mercado, "-10.00", "0");
+        // abatido além do valor: vale zero, e não abate as outras compras
+        na(mercado, "-50.00", "60.00");
+        // entrada na mesma categoria não devolve teto
+        na(mercado, "33.00", "0");
+        na(lazer, "-7.01", "0");
+        na(null, "-500.00", "0");
+        linhasQueNaoContam(mercado);
+        transacao(dono, "-900.00", AGOSTO).setCategoryId(mercado);
+        transacao(estranho, "-900.00", JULHO_10).setCategoryId(mercado);
+        em.flush();
+
+        java.util.Map<Object, BigDecimal> somas = new java.util.HashMap<>();
+        repository.sumSpentByCategory(dono.getId(), JULHO, AGOSTO)
+                .forEach(linha -> somas.put(linha[0], (BigDecimal) linha[1]));
+
+        assertThat(somas).containsOnlyKeys(mercado, lazer);
+        assertThat(somas.get(mercado)).isEqualByComparingTo("-90.22");
+        assertThat(somas.get(lazer)).isEqualByComparingTo("-7.01");
+    }
+
+    @Test
+    @DisplayName("Despesas que contam: sem entrada, interna, estornada, ignorada nem linha de outra pessoa")
+    void despesasQueContam() {
+        BankTransaction antiga = transacao(dono, "-10.00", JULHO.minusYears(2));
+        BankTransaction recente = transacao(dono, "-20.00", JULHO_10);
+        transacao(dono, "30.00", JULHO_10);
+        transacao(estranho, "-40.00", JULHO_10);
+        linhasQueNaoContam(null);
+        em.flush();
+
+        assertThat(repository.findCountedExpenses(dono.getId())).extracting(BankTransaction::getId)
+                .containsExactly(recente.getId(), antiga.getId());
+    }
+
+    @Test
+    @DisplayName("Despesas a partir de um piso: o piso entra, o centavo abaixo não, e o fim da janela é exclusivo")
+    void despesasAPartirDoPiso() {
+        BankTransaction noPiso = transacao(dono, "-80.00", JULHO);
+        BankTransaction acima = transacao(dono, "-80.01", JULHO_10);
+        transacao(dono, "-79.99", JULHO_10);
+        transacao(dono, "500.00", JULHO_10);
+        transacao(dono, "-500.00", AGOSTO);
+        linhasQueNaoContam(null);
+        em.flush();
+
+        assertThat(repository.findCountedExpensesFrom(dono.getId(), JULHO, AGOSTO, new BigDecimal("80.00")))
+                .extracting(BankTransaction::getId).containsExactly(acima.getId(), noPiso.getId());
+    }
+
+    @Test
+    @DisplayName("Linhas do extrato para investimentos: só a perna interna fica de fora")
+    void linhasDoExtrato() {
+        UUID categoria = UUID.randomUUID();
+        BankTransaction aplicacao = na(categoria, "-100.00", "0");
+        aplicacao.setDisplayAlias("Reserva");
+        na(categoria, "-700.00", "0").setInternalTransfer(true);
+        transacao(estranho, "-900.00", JULHO_10);
+        em.flush();
+
+        assertThat(repository.findStatementLines(dono.getId(), JULHO, AGOSTO)).singleElement()
+                .satisfies(linha -> {
+                    assertThat(linha.getId()).isEqualTo(aplicacao.getId());
+                    assertThat(linha.getAmount()).isEqualByComparingTo("-100.00");
+                    assertThat(linha.getType()).isEqualTo("DEBIT");
+                    assertThat(linha.getDescription()).isEqualTo("Lancamento");
+                    assertThat(linha.getDisplayAlias()).isEqualTo("Reserva");
+                    assertThat(linha.getCategoryId()).isEqualTo(categoria);
+                    assertThat(linha.getAccountId()).isNull();
+                });
+    }
+
     private BankTransaction relida(BankTransaction tx) {
         return repository.findById(tx.getId()).orElseThrow();
     }

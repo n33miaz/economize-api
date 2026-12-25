@@ -254,8 +254,10 @@ class InstallmentProjectionServiceTest {
     }
 
     private void daExtrato(BankTransaction... transacoes) {
-        when(bankTransactionRepository.findAllByUserIdOrderByDateDesc(user.getId()))
-                .thenReturn(List.of(transacoes));
+        // a consulta só devolve despesa que conta nas somas
+        when(bankTransactionRepository.findCountedExpenses(user.getId()))
+                .thenReturn(java.util.Arrays.stream(transacoes)
+                        .filter(tx -> tx.countsInTotals() && tx.getAmount().signum() < 0).toList());
     }
 
     private BankTransaction parcela(String data, String valor, String descricao) {

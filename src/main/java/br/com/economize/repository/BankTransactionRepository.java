@@ -23,16 +23,41 @@ public interface BankTransactionRepository extends JpaRepository<BankTransaction
      */
     long countByUserId(UUID userId);
 
-    List<BankTransaction> findAllByUserIdOrderByDateDesc(UUID userId);
+    // Toda listagem do extrato desempata pelo id: o arquivo importado traz várias
+    // linhas no mesmo instante, e sem segunda chave o banco as devolve na ordem
+    // que quiser — a lista mudaria de lugar entre duas aberturas.
+    @Query("""
+            select t from BankTransaction t
+            where t.user.id = :userId
+            order by t.date desc, t.id asc
+            """)
+    List<BankTransaction> findAllByUserIdOrderByDateDesc(@Param("userId") UUID userId);
 
     boolean existsByUserIdAndTransactionId(UUID userId, String transactionId);
 
+    @Query("""
+            select t from BankTransaction t
+            where t.user.id = :userId and t.date >= :start and t.date < :end
+            order by t.date desc, t.id asc
+            """)
     List<BankTransaction> findAllByUserIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(
-            UUID userId, OffsetDateTime start, OffsetDateTime end);
+            @Param("userId") UUID userId, @Param("start") OffsetDateTime start, @Param("end") OffsetDateTime end);
 
-    List<BankTransaction> findAllByUserIdAndUploadIdOrderByDateDesc(UUID userId, UUID uploadId);
+    @Query("""
+            select t from BankTransaction t
+            where t.user.id = :userId and t.uploadId = :uploadId
+            order by t.date desc, t.id asc
+            """)
+    List<BankTransaction> findAllByUserIdAndUploadIdOrderByDateDesc(@Param("userId") UUID userId,
+                                                                    @Param("uploadId") UUID uploadId);
 
-    List<BankTransaction> findAllByUserIdAndUploadIdInOrderByDateDesc(UUID userId, Collection<UUID> uploadIds);
+    @Query("""
+            select t from BankTransaction t
+            where t.user.id = :userId and t.uploadId in :uploadIds
+            order by t.date desc, t.id asc
+            """)
+    List<BankTransaction> findAllByUserIdAndUploadIdInOrderByDateDesc(@Param("userId") UUID userId,
+                                                                      @Param("uploadIds") Collection<UUID> uploadIds);
 
     long countByUserIdAndUploadIdInAndReviewStatusIn(UUID userId, Collection<UUID> uploadIds,
                                                       Collection<BankTransaction.ReviewStatus> reviewStatuses);
@@ -41,8 +66,15 @@ public interface BankTransactionRepository extends JpaRepository<BankTransaction
     // monta a fatura do cartão. É o único leitor do índice
     // (account_id, date) criado na V16; o user_id continua na cláusula por
     // segurança (dono é filtro, nunca checagem posterior), não por desempenho.
+    @Query("""
+            select t from BankTransaction t
+            where t.user.id = :userId and t.accountId = :accountId
+              and t.date >= :start and t.date < :end
+            order by t.date desc, t.id asc
+            """)
     List<BankTransaction> findAllByUserIdAndAccountIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(
-            UUID userId, UUID accountId, OffsetDateTime start, OffsetDateTime end);
+            @Param("userId") UUID userId, @Param("accountId") UUID accountId,
+            @Param("start") OffsetDateTime start, @Param("end") OffsetDateTime end);
 
     // EC-113: carimba a origem em linhas que JÁ estavam gravadas. A dimensão de
     // conta nasceu depois do histórico, e a dedupe por id externo descarta a
@@ -99,8 +131,13 @@ public interface BankTransactionRepository extends JpaRepository<BankTransaction
                               @Param("accountId") UUID accountId,
                               @Param("uploadId") UUID uploadId);
 
+    @Query("""
+            select t from BankTransaction t
+            where t.user.id = :userId and t.reviewStatus in :statuses
+            order by t.date desc, t.id asc
+            """)
     List<BankTransaction> findAllByUserIdAndReviewStatusInOrderByDateDesc(
-            UUID userId, Collection<BankTransaction.ReviewStatus> statuses);
+            @Param("userId") UUID userId, @Param("statuses") Collection<BankTransaction.ReviewStatus> statuses);
 
     List<BankTransaction> findAllByUserIdAndIdIn(UUID userId, Collection<UUID> ids);
 
@@ -142,6 +179,98 @@ public interface BankTransactionRepository extends JpaRepository<BankTransaction
     List<CategoryTotal> sumByCategory(@Param("userId") UUID userId,
                                       @Param("start") OffsetDateTime start,
                                       @Param("end") OffsetDateTime end);
+
+    /**
+     * O que se gastou por categoria na janela, para o teto (EC-204). A mesma
+     * regra de {@code getNetAmount()} e {@code countsInTotals()} das somas
+     * acima, mas só de DÉBITO pelo sinal e só do que tem categoria. Cada linha é
+     * {@code [categoryId (UUID), soma negativa ou zero (BigDecimal)]}.
+     */
+    @Query("""
+            select t.categoryId,
+                   sum(case when t.amount + t.refundedAmount > 0 then 0
+                            else t.amount + t.refundedAmount end)
+            from BankTransaction t
+            where t.user.id = :userId and t.date >= :start and t.date < :end
+              and t.amount < 0
+              and t.categoryId is not null
+              and t.internalTransfer = false
+              and t.refunded = false
+              and t.ignored = false
+            group by t.categoryId
+            """)
+    List<Object[]> sumSpentByCategory(@Param("userId") UUID userId,
+                                      @Param("start") OffsetDateTime start,
+                                      @Param("end") OffsetDateTime end);
+
+    /**
+     * Todas as despesas que contam nas somas, da mais recente para a mais
+     * antiga. É o histórico que as parcelas e as dívidas precisam: entrada,
+     * perna interna, estorno e linha descartada ficam no banco.
+     */
+    @Query("""
+            select t from BankTransaction t
+            where t.user.id = :userId
+              and t.amount < 0
+              and t.internalTransfer = false
+              and t.refunded = false
+              and t.ignored = false
+            order by t.date desc, t.id asc
+            """)
+    List<BankTransaction> findCountedExpenses(@Param("userId") UUID userId);
+
+    /**
+     * As despesas que contam nas somas, dentro da janela e de {@code floor} para
+     * cima. {@code floor} é positivo; o valor comparado é o bruto da linha.
+     */
+    @Query("""
+            select t from BankTransaction t
+            where t.user.id = :userId and t.date >= :start and t.date < :end
+              and t.amount < 0 and abs(t.amount) >= :floor
+              and t.internalTransfer = false
+              and t.refunded = false
+              and t.ignored = false
+            order by t.date desc, t.id asc
+            """)
+    List<BankTransaction> findCountedExpensesFrom(@Param("userId") UUID userId,
+                                                  @Param("start") OffsetDateTime start,
+                                                  @Param("end") OffsetDateTime end,
+                                                  @Param("floor") BigDecimal floor);
+
+    /** As colunas do extrato que dizem se a linha é investimento, e mais nenhuma. */
+    interface StatementLine {
+        UUID getId();
+
+        OffsetDateTime getDate();
+
+        String getType();
+
+        BigDecimal getAmount();
+
+        String getDescription();
+
+        String getDisplayAlias();
+
+        String getCategory();
+
+        UUID getCategoryId();
+
+        UUID getAccountId();
+    }
+
+    /** O extrato da janela sem as pernas internas, só com as colunas de {@link StatementLine}. */
+    @Query("""
+            select t.id as id, t.date as date, t.type as type, t.amount as amount,
+                   t.description as description, t.displayAlias as displayAlias,
+                   t.category as category, t.categoryId as categoryId, t.accountId as accountId
+            from BankTransaction t
+            where t.user.id = :userId and t.date >= :start and t.date < :end
+              and t.internalTransfer = false
+            order by t.date desc, t.id asc
+            """)
+    List<StatementLine> findStatementLines(@Param("userId") UUID userId,
+                                           @Param("start") OffsetDateTime start,
+                                           @Param("end") OffsetDateTime end);
 
     // ------------------------------------------------------------------
     // EC-149: a VISÃO DA CASA. As duas consultas abaixo são a soma e a listagem
@@ -206,7 +335,7 @@ public interface BankTransactionRepository extends JpaRepository<BankTransaction
               and ((t.accountId is null and :includeUnassigned = true)
                    or (t.accountId is not null
                        and (:allAccounts = true or t.accountId in :sharedAccountIds)))
-            order by t.date desc
+            order by t.date desc, t.id asc
             """)
     List<BankTransaction> findSharedFiltered(@Param("userId") UUID userId,
                                              @Param("start") OffsetDateTime start,

@@ -16,7 +16,13 @@ public interface IncomeSourceRepository extends JpaRepository<IncomeSource, UUID
 
     List<IncomeSource> findAllByUserIdOrderByKindAscNameAsc(UUID userId);
 
-    List<IncomeSource> findAllByUserIdAndActiveTrue(UUID userId);
+    /** Na mesma ordem da lista acima; tipo e nome são únicos por pessoa e bastam para não haver empate. */
+    @Query("""
+            select s from IncomeSource s
+            where s.user.id = :userId and s.active = true
+            order by s.kind asc, s.name asc
+            """)
+    List<IncomeSource> findAllByUserIdAndActiveTrue(@Param("userId") UUID userId);
 
     Optional<IncomeSource> findByIdAndUserId(UUID id, UUID userId);
 

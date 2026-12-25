@@ -19,6 +19,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 
 /**
  * A liberação de vínculos da série órfã (EC-111) rodando de verdade.
@@ -99,6 +100,35 @@ class RecurringSeriesLinkRepositoryTest {
         assertThat(linkRepository.findAllBySeriesIdIn(Set.of(gemea.getId())))
                 .extracting(RecurringSeriesLink::getBankTransactionId)
                 .containsExactly(terceira.getId());
+    }
+
+    @Test
+    @DisplayName("Lançamentos vinculados: os das séries pedidas, com a série certa, e nenhum de outra pessoa")
+    void lancamentosVinculados() {
+        BankTransaction daGemea = transacao("9.90", JUNHO_9.plusDays(3));
+        RecurringSeries naoPedida = seriesRepository.save(serie("salario"));
+        BankTransaction foraDoPedido = transacao("5.00", JUNHO_9);
+        transacao("7.00", JUNHO_9);
+        User estranho = userRepository.save(User.builder()
+                .name("Outra Pessoa").email("estranho@economize.test").password("nao-importa")
+                .createdAt(OffsetDateTime.now(ZoneOffset.UTC)).build());
+        // Vínculo na MINHA série com a linha de outra conta: o dono é filtro
+        BankTransaction alheia = transacao("800.00", JUNHO_9);
+        alheia.setUser(estranho);
+        linkRepository.saveAll(List.of(vinculo(gemea, daGemea), vinculo(naoPedida, foraDoPedido),
+                vinculo(gemea, alheia)));
+        linkRepository.flush();
+        em.clear();
+
+        assertThat(linkRepository.findLinkedTransactions(dono.getId(), Set.of(orfa.getId(), gemea.getId())))
+                .extracting(RecurringSeriesLinkRepository.LinkedTransaction::getSeriesId,
+                        link -> link.getTransaction().getId())
+                .containsExactlyInAnyOrder(
+                        tuple(orfa.getId(), primeira.getId()),
+                        tuple(orfa.getId(), segunda.getId()),
+                        tuple(gemea.getId(), daGemea.getId()));
+        assertThat(linkRepository.findLinkedTransactions(estranho.getId(), Set.of(gemea.getId())))
+                .extracting(link -> link.getTransaction().getId()).containsExactly(alheia.getId());
     }
 
     private RecurringSeries serie(String merchantKey) {

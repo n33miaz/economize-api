@@ -2,7 +2,6 @@ package br.com.economize.service.recurrence;
 
 import br.com.economize.model.BankTransaction;
 import br.com.economize.model.RecurringSeries;
-import br.com.economize.model.RecurringSeriesLink;
 import br.com.economize.repository.BankTransactionRepository;
 import br.com.economize.repository.RecurringSeriesLinkRepository;
 import br.com.economize.repository.RecurringSeriesRepository;
@@ -57,7 +56,6 @@ public class RecurringDebtResolver {
 
     private final RecurringSeriesRepository seriesRepository;
     private final RecurringSeriesLinkRepository linkRepository;
-    private final BankTransactionRepository bankTransactionRepository;
 
     /**
      * @param installmentKeys a identidade dos parcelamentos da série, comparável
@@ -98,13 +96,17 @@ public class RecurringDebtResolver {
     /**
      * As dívidas que ainda cobram entre as duas datas: as das séries de despesa
      * em uso e os planos numerados que ainda não têm série.
+     *
+     * @param statement o histórico que quem chama já leu, normalmente o de
+     *                  {@link BankTransactionRepository#findCountedExpenses}
      */
-    public List<RecurringDebt> debtsOf(UUID userId, LocalDate from, LocalDate to) {
+    public List<RecurringDebt> debtsOf(UUID userId, List<BankTransaction> statement, LocalDate from, LocalDate to) {
         List<RecurringSeries> series = seriesRepository.findAllByUserId(userId).stream()
                 .filter(s -> s.getFlow() == RecurringSeries.Flow.EXPENSE)
                 .toList();
-        List<BankTransaction> statement = bankTransactionRepository.findAllByUserIdOrderByDateDesc(userId);
-        Map<UUID, List<BankTransaction>> linked = linkedTransactions(series, statement);
+        Map<UUID, List<BankTransaction>> linked = linkedTransactions(userId, series);
+        // Quem chama pode ter lido o extrato por outra consulta: o que não conta
+        // nas somas e o que entrou não são dívida, venham de onde vierem
         List<Line> expenses = statement.stream()
                 .filter(tx -> tx.countsInTotals() && tx.getAmount().signum() < 0).map(Line::of).toList();
         Map<String, List<Line>> loose = adoptPlans(series, linked, expenses);
@@ -479,16 +481,13 @@ public class RecurringDebtResolver {
         return lines.stream().map(Line::day).max(Comparator.naturalOrder()).orElseThrow();
     }
 
-    private Map<UUID, List<BankTransaction>> linkedTransactions(List<RecurringSeries> series,
-                                                                List<BankTransaction> statement) {
+    /** Todas as linhas vinculadas, inclusive as que não contam nas somas: elas também dizem o que a série é. */
+    private Map<UUID, List<BankTransaction>> linkedTransactions(UUID userId, List<RecurringSeries> series) {
         Map<UUID, List<BankTransaction>> linked = new HashMap<>();
         if (series.isEmpty()) return linked;
-        Map<UUID, BankTransaction> byId = statement.stream()
-                .collect(Collectors.toMap(BankTransaction::getId, Function.identity()));
-        for (RecurringSeriesLink link : linkRepository.findAllBySeriesIdIn(
-                series.stream().map(RecurringSeries::getId).toList())) {
-            BankTransaction tx = byId.get(link.getBankTransactionId());
-            if (tx != null) linked.computeIfAbsent(link.getSeriesId(), id -> new ArrayList<>()).add(tx);
+        for (RecurringSeriesLinkRepository.LinkedTransaction link : linkRepository.findLinkedTransactions(
+                userId, series.stream().map(RecurringSeries::getId).toList())) {
+            linked.computeIfAbsent(link.getSeriesId(), id -> new ArrayList<>()).add(link.getTransaction());
         }
         return linked;
     }

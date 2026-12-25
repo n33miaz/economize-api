@@ -247,9 +247,7 @@ class CategoryBudgetServiceTest {
                 LocalDate.parse("2026-09-28"));
 
         assertThat(status.lines()).isEmpty();
-        verify(bankTransactionRepository, never())
-                .findAllByUserIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(
-                        any(), any(), any());
+        verify(bankTransactionRepository, never()).sumSpentByCategory(any(), any(), any());
     }
 
     @Test
@@ -351,11 +349,20 @@ class CategoryBudgetServiceTest {
         when(budgetRepository.findAllByUserId(user.getId())).thenReturn(List.of(teto(limite)));
     }
 
+    /**
+     * O que a consulta devolveria para estas linhas, somado por categoria. Que
+     * linhas ela deixa de fora é provado contra banco em
+     * {@code BankTransactionRepositoryTest}.
+     */
     private void gastos(BankTransaction... transacoes) {
-        when(bankTransactionRepository
-                .findAllByUserIdAndDateGreaterThanEqualAndDateLessThanOrderByDateDesc(
-                        eq(user.getId()), any(), any()))
-                .thenReturn(List.of(transacoes));
+        java.util.Map<UUID, BigDecimal> somas = new java.util.LinkedHashMap<>();
+        for (BankTransaction tx : transacoes) {
+            if (!tx.countsInTotals() || tx.getAmount().signum() >= 0) continue;
+            somas.merge(tx.getCategoryId(), tx.getNetAmount(), BigDecimal::add);
+        }
+        when(bankTransactionRepository.sumSpentByCategory(eq(user.getId()), any(), any()))
+                .thenReturn(somas.entrySet().stream()
+                        .map(soma -> new Object[] {soma.getKey(), soma.getValue()}).toList());
     }
 
     private BankTransaction tx(String valor, String data) {
