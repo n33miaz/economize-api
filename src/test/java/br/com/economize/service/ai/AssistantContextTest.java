@@ -110,7 +110,7 @@ class AssistantContextTest {
         // nenhuma forma de explicar a diferença sem inventar
         String texto = AssistantContext.of(DE, ATE,
                 List.of(despesa("-50.00", "Padaria", MERCADO)), 350,
-                CATEGORIAS, summary()).render();
+                CATEGORIAS, summary(), List.of()).render();
 
         assertThat(texto).contains("Lançamentos EXCLUÍDOS das somas: 350");
         assertThat(texto).contains("aplicação/resgate");
@@ -135,7 +135,7 @@ class AssistantContextTest {
             muitas.add(despesa("-10.00", "Compra " + i, MERCADO));
         }
 
-        AssistantContext contexto = AssistantContext.of(DE, ATE, muitas, 0, CATEGORIAS, summary());
+        AssistantContext contexto = AssistantContext.of(DE, ATE, muitas, 0, CATEGORIAS, summary(), List.of());
         String texto = contexto.render();
 
         assertThat(contexto.lines()).hasSize(AssistantContext.MAX_LINES);
@@ -201,7 +201,7 @@ class AssistantContextTest {
     @Test
     @DisplayName("Período sem lançamento diz isso, em vez de deixar a IA adivinhar")
     void periodoVazioEDito() {
-        String texto = AssistantContext.of(DE, ATE, List.of(), 0, CATEGORIAS, summary()).render();
+        String texto = AssistantContext.of(DE, ATE, List.of(), 0, CATEGORIAS, summary(), List.of()).render();
 
         assertThat(texto).contains("Nenhuma saída neste período.");
         assertThat(texto).contains("Nenhum lançamento neste período.");
@@ -281,14 +281,14 @@ class AssistantContextTest {
                 new InvestmentResponses.MovementTotals12m(BigDecimal.ZERO, BigDecimal.ZERO,
                         BigDecimal.ZERO, BigDecimal.ZERO), List.of(), List.of(usd), List.of());
 
-        String texto = AssistantContext.of(DE, ATE, List.of(), 0, CATEGORIAS, summary).render();
+        String texto = AssistantContext.of(DE, ATE, List.of(), 0, CATEGORIAS, summary, List.of()).render();
 
         assertThat(texto).contains("ETF global: 120 USD (fora do total em R$ sem câmbio)");
         assertThat(texto).doesNotContain("ETF global: R$");
     }
 
     private AssistantContext contexto(List<BankTransaction> linhas) {
-        return AssistantContext.of(DE, ATE, linhas, 0, CATEGORIAS, summary());
+        return AssistantContext.of(DE, ATE, linhas, 0, CATEGORIAS, summary(), List.of());
     }
 
     private static InvestmentResponses.Summary summary() {

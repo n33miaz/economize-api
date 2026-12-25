@@ -16,7 +16,6 @@ import java.util.UUID;
         @UniqueConstraint(name = "uq_plan_interest_user_plan", columnNames = {"user_id", "plan"})
 })
 @Getter
-@Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder

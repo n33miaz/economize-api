@@ -98,7 +98,7 @@ class AiAssistantServiceTest {
         // nunca abriu a tela de IA continue sendo atendido
         when(factory.resolve(eq(user), eq(true))).thenReturn(Optional.of(caller));
 
-        String resposta = service.askAssistant(EMAIL, "quanto gastei?").block();
+        String resposta = service.askAssistant(EMAIL, "quanto gastei?", List.of()).block();
 
         assertThat(resposta).isEqualTo("Você gastou R$ 120,50 na academia.");
     }
@@ -111,7 +111,7 @@ class AiAssistantServiceTest {
         when(caller.complete(anyString(), anyList(), anyString())).thenReturn("resposta do provedor do usuário");
         when(factory.resolve(eq(user), eq(true))).thenReturn(Optional.of(caller));
 
-        assertThat(service.askAssistant(EMAIL, "quanto gastei?").block())
+        assertThat(service.askAssistant(EMAIL, "quanto gastei?", List.of()).block())
                 .isEqualTo("resposta do provedor do usuário");
         verify(caller).complete(anyString(), anyList(), eq("quanto gastei?"));
     }
@@ -122,7 +122,7 @@ class AiAssistantServiceTest {
         when(caller.complete(anyString(), anyList(), anyString())).thenReturn("ok");
         when(factory.resolve(eq(user), eq(true))).thenReturn(Optional.of(caller));
 
-        service.askAssistant(EMAIL, "e o cartão?").block();
+        service.askAssistant(EMAIL, "e o cartão?", List.of()).block();
 
         ArgumentCaptor<String> system = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> pergunta = ArgumentCaptor.forClass(String.class);
@@ -151,7 +151,7 @@ class AiAssistantServiceTest {
         // aqui o upload não é o que está em jogo: o usuário PERGUNTOU algo, e
         // responder usando a chave (e o provedor) do dono do deploy sem avisar
         // mandaria o extrato dele para outro lugar
-        assertThatThrownBy(() -> service.askAssistant(EMAIL, "quanto gastei?").block())
+        assertThatThrownBy(() -> service.askAssistant(EMAIL, "quanto gastei?", List.of()).block())
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Cadastre a chave novamente");
     }
@@ -164,7 +164,7 @@ class AiAssistantServiceTest {
                 new AiProviderException(AiProviderException.Reason.RATE_LIMIT,
                         "O provedor recusou por limite de uso da sua conta."));
 
-        assertThatThrownBy(() -> service.askAssistant(EMAIL, "quanto gastei?").block())
+        assertThatThrownBy(() -> service.askAssistant(EMAIL, "quanto gastei?", List.of()).block())
                 .isInstanceOf(AiProviderException.class)
                 .hasMessageNotContaining("sk-");
     }
@@ -174,7 +174,7 @@ class AiAssistantServiceTest {
     void unknownUserShouldNotReachAnyProvider() {
         when(userRepository.findByEmail("fantasma@economize.app")).thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> service.askAssistant("fantasma@economize.app", "oi").block())
+        assertThatThrownBy(() -> service.askAssistant("fantasma@economize.app", "oi", List.of()).block())
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -223,7 +223,7 @@ class AiAssistantServiceTest {
         when(caller.complete(anyString(), anyList(), anyString())).thenReturn("ok");
         when(factory.resolve(eq(user), eq(true))).thenReturn(Optional.of(caller));
 
-        service.askAssistant(EMAIL, "quanto gastei?").block();
+        service.askAssistant(EMAIL, "quanto gastei?", List.of()).block();
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<ChatTurn>> historico = ArgumentCaptor.forClass(List.class);
@@ -248,7 +248,7 @@ class AiAssistantServiceTest {
                         eq(user.getId()), any(), any()))
                 .thenReturn(List.of(pixDoCasal, interna));
 
-        var contexto = service.buildFinancialContext(user, summary());
+        var contexto = service.buildFinancialContext(user, summary(), List.of());
 
         assertThat(contexto.expense()).isEqualByComparingTo("300.00");
         assertThat(contexto.excludedFromTotals()).isEqualTo(1);
@@ -261,7 +261,7 @@ class AiAssistantServiceTest {
                 categoryRepository, investmentService,
                 java.time.Clock.fixed(OffsetDateTime.parse("2026-03-31T23:30:00-03:00").toInstant(),
                         java.time.ZoneId.of("America/Sao_Paulo")))
-                .buildFinancialContext(user, summary());
+                .buildFinancialContext(user, summary(), List.of());
 
         assertThat(contexto.windowEnd()).isEqualTo(java.time.LocalDate.of(2026, 3, 31));
     }
@@ -279,7 +279,7 @@ class AiAssistantServiceTest {
         when(caller.complete(anyString(), anyList(), anyString())).thenReturn("ok");
         when(factory.resolve(eq(user), eq(true))).thenReturn(Optional.of(caller));
 
-        service.askAssistant(EMAIL, "oi").block();
+        service.askAssistant(EMAIL, "oi", List.of()).block();
 
         ArgumentCaptor<String> system = ArgumentCaptor.forClass(String.class);
         @SuppressWarnings("unchecked")
@@ -300,7 +300,7 @@ class AiAssistantServiceTest {
         when(caller.complete(anyString(), anyList(), anyString())).thenReturn("ok");
         when(factory.resolve(eq(user), eq(true))).thenReturn(Optional.of(caller));
 
-        service.askAssistant(EMAIL, "quanto tenho investido?").block();
+        service.askAssistant(EMAIL, "quanto tenho investido?", List.of()).block();
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<ChatTurn>> turns = ArgumentCaptor.forClass(List.class);

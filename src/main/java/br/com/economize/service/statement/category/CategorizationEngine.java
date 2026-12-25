@@ -51,12 +51,8 @@ public class CategorizationEngine {
         return new Context(rules, seeds);
     }
 
-    public Result categorize(Context ctx, String description, String type) {
-        return categorize(ctx, description, type, false);
-    }
-
     /**
-     * Mesma resolução, sabendo que a linha é PERNA DE MOVIMENTAÇÃO ENTRE CONTAS
+     * Resolve a categoria, sabendo se a linha é PERNA DE MOVIMENTAÇÃO ENTRE CONTAS
      * do titular (EC-106) — hoje: crédito dentro de um cartão de crédito e o
      * débito que o quita na conta corrente.
      *

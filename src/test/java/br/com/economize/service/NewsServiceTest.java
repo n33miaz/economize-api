@@ -2,7 +2,6 @@ package br.com.economize.service;
 
 import br.com.economize.dto.NewsArticle;
 import br.com.economize.dto.NewsQuery;
-import br.com.economize.dto.NewsResponse;
 import br.com.economize.dto.Source;
 import br.com.economize.service.news.FeedFetchResult;
 import br.com.economize.service.news.NewsProvider;

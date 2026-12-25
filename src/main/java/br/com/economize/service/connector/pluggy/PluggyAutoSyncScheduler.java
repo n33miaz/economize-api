@@ -103,11 +103,6 @@ public class PluggyAutoSyncScheduler {
         }
     }
 
-    /** Primeira passada (pede coleta nova quando o retrato está velho). */
-    Summary runOnce() {
-        return runOnce(true);
-    }
-
     /** Uma rodada completa. Devolve o resumo para os testes e para o log. */
     Summary runOnce(boolean pedirColeta) {
         if (!enabled) {

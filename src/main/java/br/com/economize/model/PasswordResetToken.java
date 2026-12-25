@@ -9,7 +9,6 @@ import java.util.UUID;
 @Entity
 @Table(name = "password_reset_tokens")
 @Getter
-@Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder

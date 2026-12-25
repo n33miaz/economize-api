@@ -1,7 +1,6 @@
 package br.com.economize.service;
 
 import br.com.economize.dto.analytics.AnalysisWindow;
-import br.com.economize.dto.analytics.CycleCaveat;
 import br.com.economize.dto.analytics.DailyTotalResponse;
 import br.com.economize.dto.analytics.MonthlyAnalyticsResponse;
 import br.com.economize.model.BankTransaction;

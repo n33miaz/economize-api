@@ -104,13 +104,6 @@ public record AssistantContext(
     public static AssistantContext of(LocalDate start, LocalDate end,
                                       List<BankTransaction> inWindow, int excluded,
                                       Map<UUID, Category> categoriesById,
-                                      InvestmentResponses.Summary investmentSummary) {
-        return of(start, end, inWindow, excluded, categoriesById, investmentSummary, List.of());
-    }
-
-    public static AssistantContext of(LocalDate start, LocalDate end,
-                                      List<BankTransaction> inWindow, int excluded,
-                                      Map<UUID, Category> categoriesById,
                                       InvestmentResponses.Summary investmentSummary,
                                       List<InvestmentResponses.PositionItem> positions) {
         BigDecimal income = BigDecimal.ZERO;

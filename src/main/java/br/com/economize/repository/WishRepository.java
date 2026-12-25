@@ -17,8 +17,6 @@ public interface WishRepository extends JpaRepository<Wish, UUID> {
 
     List<Wish> findAllByUserIdOrderByCreatedAtDesc(UUID userId);
 
-    List<Wish> findAllByUserIdAndStatusIn(UUID userId, List<Wish.Status> statuses);
-
     Optional<Wish> findByIdAndUserId(UUID id, UUID userId);
 
     /**

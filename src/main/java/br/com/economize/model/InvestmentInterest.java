@@ -18,7 +18,6 @@ import java.util.UUID;
                 columnNames = {"user_id", "kind", "code"})
 })
 @Getter
-@Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder

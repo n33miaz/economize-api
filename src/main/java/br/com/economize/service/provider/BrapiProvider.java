@@ -111,11 +111,6 @@ public class BrapiProvider implements MarketDataProvider {
         this.quoteBudget = quoteBudget;
     }
 
-    @Override
-    public String getProviderName() {
-        return "Brapi (B3 & Indexes)";
-    }
-
     /**
      * Quantas requisições custa UMA recarga do agregado do /all. Público porque
      * é a variável central da aritmética da cota diária, verificada em teste —

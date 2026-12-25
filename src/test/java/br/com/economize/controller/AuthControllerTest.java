@@ -295,7 +295,7 @@ class AuthControllerTest {
                 .expectStatus().isOk()
                 .expectBody(new ParameterizedTypeReference<Map<String, String>>() { })
                 .returnResult().getResponseBody();
-        return jwtUtil.extractEmail(body.get("token"));
+        return jwtUtil.extractClaims(body.get("token")).getSubject();
     }
 
     @Test

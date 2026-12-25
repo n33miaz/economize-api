@@ -14,7 +14,6 @@ import java.util.UUID;
 @Entity
 @Table(name = "recurring_series_links")
 @Getter
-@Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder

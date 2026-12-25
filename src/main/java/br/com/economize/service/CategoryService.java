@@ -9,7 +9,6 @@ import br.com.economize.repository.CategoryRepository;
 import br.com.economize.repository.CategoryRuleRepository;
 import br.com.economize.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.text.Normalizer;
@@ -18,7 +17,6 @@ import java.util.Locale;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class CategoryService {

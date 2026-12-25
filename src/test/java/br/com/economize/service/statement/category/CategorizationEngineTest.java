@@ -44,7 +44,7 @@ class CategorizationEngineTest {
         CategorizationEngine.Context ctx = context(List.of(rule), seed("FOOD", "Alimentação"));
 
         // a descrição casaria a keyword "ifood", mas a regra do usuário tem prioridade
-        CategorizationEngine.Result result = engine.categorize(ctx, "COMPRA CARTAO IFOOD *REST", "DEBIT");
+        CategorizationEngine.Result result = engine.categorize(ctx, "COMPRA CARTAO IFOOD *REST", "DEBIT", false);
 
         assertThat(result.category()).isSameAs(delivery);
         assertThat(result.by()).isEqualTo(BankTransaction.CategorizedBy.USER_RULE);
@@ -63,7 +63,7 @@ class CategorizationEngineTest {
         CategoryRule rule = rule("mercearia do ze", CategoryRule.MatchType.EXACT, CategoryRule.Origin.LEARNED, groceries);
         CategorizationEngine.Context ctx = context(List.of(rule));
 
-        CategorizationEngine.Result result = engine.categorize(ctx, "MERCEARIA DO ZE", "DEBIT");
+        CategorizationEngine.Result result = engine.categorize(ctx, "MERCEARIA DO ZE", "DEBIT", false);
 
         assertThat(result.category()).isSameAs(groceries);
         assertThat(result.by()).isEqualTo(BankTransaction.CategorizedBy.LEARNED_RULE);
@@ -78,7 +78,7 @@ class CategorizationEngineTest {
         CategoryRule longRule = rule("ifood rest", CategoryRule.MatchType.CONTAINS, CategoryRule.Origin.LEARNED, specific);
         CategorizationEngine.Context ctx = context(List.of(shortRule, longRule));
 
-        CategorizationEngine.Result result = engine.categorize(ctx, "IFOOD REST SP", "DEBIT");
+        CategorizationEngine.Result result = engine.categorize(ctx, "IFOOD REST SP", "DEBIT", false);
 
         assertThat(result.category()).isSameAs(specific);
         assertThat(result.by()).isEqualTo(BankTransaction.CategorizedBy.LEARNED_RULE);
@@ -94,7 +94,7 @@ class CategorizationEngineTest {
         Category food = seed("FOOD", "Alimentação");
         CategorizationEngine.Context ctx = context(List.of(rule), food);
 
-        CategorizationEngine.Result result = engine.categorize(ctx, "IFOOD REST", "DEBIT");
+        CategorizationEngine.Result result = engine.categorize(ctx, "IFOOD REST", "DEBIT", false);
 
         assertThat(result.category()).isSameAs(food);
         assertThat(result.by()).isEqualTo(BankTransaction.CategorizedBy.KEYWORD);
@@ -106,7 +106,7 @@ class CategorizationEngineTest {
         Category food = seed("FOOD", "Alimentação");
         CategorizationEngine.Context ctx = context(List.of(), food);
 
-        CategorizationEngine.Result result = engine.categorize(ctx, "IFOOD *REST 4321", "DEBIT");
+        CategorizationEngine.Result result = engine.categorize(ctx, "IFOOD *REST 4321", "DEBIT", false);
 
         assertThat(result.category()).isSameAs(food);
         assertThat(result.by()).isEqualTo(BankTransaction.CategorizedBy.KEYWORD);
@@ -119,7 +119,7 @@ class CategorizationEngineTest {
         Category income = seed("INCOME", "Receitas");
         CategorizationEngine.Context ctx = context(List.of(), income);
 
-        CategorizationEngine.Result result = engine.categorize(ctx, "SALDO REMANESCENTE", "CREDIT");
+        CategorizationEngine.Result result = engine.categorize(ctx, "SALDO REMANESCENTE", "CREDIT", false);
 
         assertThat(result.category()).isSameAs(income);
         assertThat(result.by()).isEqualTo(BankTransaction.CategorizedBy.FALLBACK);
@@ -130,7 +130,7 @@ class CategorizationEngineTest {
     void unresolvedResultStillCarriesNormalizedDescription() {
         CategorizationEngine.Context ctx = context(List.of(), seed("INCOME", "Receitas"));
 
-        CategorizationEngine.Result result = engine.categorize(ctx, "SALDO REMANESCENTE", "DEBIT");
+        CategorizationEngine.Result result = engine.categorize(ctx, "SALDO REMANESCENTE", "DEBIT", false);
 
         assertThat(result.resolved()).isFalse();
         assertThat(result.category()).isNull();
@@ -239,7 +239,7 @@ class CategorizationEngineTest {
         Category income = seed("INCOME", "Receitas");
         CategorizationEngine.Context ctx = context(List.of(), income, seed("TRANSFER", "Transferências"));
 
-        assertThat(engine.categorize(ctx, "SALDO REMANESCENTE", "CREDIT").category()).isSameAs(income);
+        assertThat(engine.categorize(ctx, "SALDO REMANESCENTE", "CREDIT", false).category()).isSameAs(income);
     }
 
     private CategorizationEngine.Context context(List<CategoryRule> rules, Category... seeds) {

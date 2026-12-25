@@ -7,7 +7,6 @@ import jakarta.persistence.Table;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
-import lombok.Setter;
 
 import java.time.OffsetDateTime;
 
@@ -22,7 +21,6 @@ import java.time.OffsetDateTime;
 @Entity
 @Table(name = "market_snapshots")
 @Getter
-@Setter
 @NoArgsConstructor
 @AllArgsConstructor
 public class MarketSnapshot {

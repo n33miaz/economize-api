@@ -106,10 +106,6 @@ public class BankStatementService {
     // tetos do arquivo (tamanho, linhas): ver StatementImportProperties
     private final StatementImportProperties limits;
 
-    public Mono<ImportResult> processFile(String email, FilePart filePart) {
-        return processFile(email, filePart, null);
-    }
-
     /**
      * Upload de arquivo, opcionalmente carimbando a ORIGEM de todas as linhas.
      *
@@ -261,20 +257,6 @@ public class BankStatementService {
             log.warn("Não deu para guardar o saldo declarado no arquivo (conta={}): {}",
                     accountId, e.toString());
         }
-    }
-
-    /**
-     * Entrada dos conectores (Meu Pluggy): mesmas garantias do upload — motor de
-     * categorização, dedup por id externo e reconciliação entre fontes. O hash
-     * sintético único registra cada sincronização no histórico de uploads.
-     */
-    public ImportResult importFromConnector(User user, String sourceName, StatementFormat format,
-                                            List<ParsedTransaction> parsed) {
-        if (parsed.isEmpty()) {
-            return new ImportResult(null, 0, 0, 0, 0, false, format.name());
-        }
-        UploadSource unica = new UploadSource(sourceName, sourceName);
-        return persist(user, parsed, format, tx -> unica, this::syntheticHash);
     }
 
     /**

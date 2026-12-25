@@ -271,16 +271,6 @@ public class MarketSnapshotStore {
         put(key, payload, source);
     }
 
-    /** Leitura síncrona; o mesmo aviso de {@link #find} sobre o miss valer uma ida ao banco. */
-    @SuppressWarnings("unchecked")
-    public <T> Optional<Snapshot<T>> findPayload(String key, TypeReference<T> type) {
-        Snapshot<Object> snapshot = memory.getIfPresent(key);
-        if (snapshot != null) {
-            return isServable(key, snapshot) ? Optional.of((Snapshot<T>) (Snapshot<?>) snapshot) : Optional.empty();
-        }
-        return readFromDb(key, type);
-    }
-
     /** Leitura para cadeias reativas: hit em memória no ato, banco fora do event loop. */
     @SuppressWarnings("unchecked")
     public <T> Mono<Snapshot<T>> lookupPayload(String key, TypeReference<T> type) {

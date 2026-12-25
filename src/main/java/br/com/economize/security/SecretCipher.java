@@ -116,10 +116,6 @@ public class SecretCipher {
         return keyring.containsKey(activeKeyId);
     }
 
-    public String activeKeyId() {
-        return activeKeyId;
-    }
-
     /**
      * Cifra com a chave ativa e devolve o envelope autodescritivo.
      *

@@ -22,7 +22,4 @@ public interface WishContributionRepository extends JpaRepository<WishContributi
      * vez de deixar estourar uma violação de constraint.
      */
     Optional<WishContribution> findByWishIdAndCycleMonth(UUID wishId, String cycleMonth);
-
-    /** Dono como filtro: aporte de outra pessoa responde igual a inexistente. */
-    Optional<WishContribution> findByIdAndUserId(UUID id, UUID userId);
 }

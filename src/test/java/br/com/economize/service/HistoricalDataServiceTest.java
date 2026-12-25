@@ -109,7 +109,7 @@ class HistoricalDataServiceTest {
 
         assertEquals(List.of("https://example.test/awesome/daily/USD-BRL/7"), urls);
         MarketSnapshotStore.Snapshot<List<HistoricalDataPoint>> snapshot = snapshotStore
-                .findPayload("data:historical:USD:7", POINTS).orElseThrow();
+                .lookupPayload("data:historical:USD:7", POINTS).block();
         assertEquals(HistoricalDataService.AWESOME_SOURCE, snapshot.source());
     }
 
@@ -130,7 +130,7 @@ class HistoricalDataServiceTest {
         assertEquals(1, count("/awesome/daily/USD-BRL/7"));
         assertEquals(1, count("/sgs/bcdata.sgs.1/dados/ultimos/7"));
         assertEquals(BcbSgsClient.SOURCE,
-                snapshotStore.findPayload("data:historical:USD:7", POINTS).orElseThrow().source());
+                snapshotStore.lookupPayload("data:historical:USD:7", POINTS).block().source());
     }
 
     @Test

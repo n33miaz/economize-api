@@ -142,7 +142,7 @@ class BankStatementImportPathsTest {
 
     private BankStatementService.ImportResult importar(String nome, byte[] conteudo) {
         when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user));
-        return service.processFile(EMAIL, arquivo(nome, conteudo)).block();
+        return service.processFile(EMAIL, arquivo(nome, conteudo), null).block();
     }
 
     private ParsedTransaction tx(String id, String valor, String descricao) {
@@ -250,7 +250,7 @@ class BankStatementImportPathsTest {
         limits.setMaxUploadSize(DataSize.ofBytes(1024));
         when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user));
 
-        assertThatThrownBy(() -> service.processFile(EMAIL, arquivoEmPedacos("grande.ofx", 1025, 100)).block())
+        assertThatThrownBy(() -> service.processFile(EMAIL, arquivoEmPedacos("grande.ofx", 1025, 100), null).block())
                 .isInstanceOf(PayloadTooLargeException.class)
                 .hasMessageContaining("passa do limite de");
 
@@ -269,7 +269,7 @@ class BankStatementImportPathsTest {
         when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user));
 
         BankStatementService.ImportResult resultado =
-                service.processFile(EMAIL, arquivoEmPedacos("limite.ofx", 1024, 100)).block();
+                service.processFile(EMAIL, arquivoEmPedacos("limite.ofx", 1024, 100), null).block();
 
         assertThat(resultado.transactionsImported()).isEqualTo(1);
     }
@@ -299,7 +299,7 @@ class BankStatementImportPathsTest {
     @DisplayName("Sincronização sem novidade não vira upload no histórico")
     void conectorSemNovidadeNaoGravaUpload() {
         BankStatementService.ImportResult resultado =
-                service.importFromConnector(user, "Nubank", StatementFormat.OFX, List.of());
+                service.importFromConnector(user, StatementFormat.OFX, List.of(), Map.of());
 
         assertThat(resultado.transactionsImported()).isZero();
         assertThat(resultado.uploadId()).isNull();
@@ -312,8 +312,8 @@ class BankStatementImportPathsTest {
     void conectorGravaCadaSincronizacao() {
         List<ParsedTransaction> lote = List.of(tx("ext-1", "-45.90", "MERCADO"));
 
-        service.importFromConnector(user, "Nubank", StatementFormat.OFX, lote);
-        service.importFromConnector(user, "Nubank", StatementFormat.OFX, lote);
+        service.importFromConnector(user, StatementFormat.OFX, lote, Map.of());
+        service.importFromConnector(user, StatementFormat.OFX, lote, Map.of());
 
         // O hash sintético é único por sincronização: sem isso a segunda cairia
         // no caminho de "arquivo repetido" e a sync viraria silêncio
@@ -340,8 +340,8 @@ class BankStatementImportPathsTest {
                 .thenReturn(List.of(jaExiste));
 
         BankStatementService.ImportResult resultado = service.importFromConnector(
-                user, "Nubank", StatementFormat.OFX,
-                List.of(tx("ext-1", "-45.90", "MERCADO"), tx("ext-2", "-10.00", "PADARIA")));
+                user, StatementFormat.OFX,
+                List.of(tx("ext-1", "-45.90", "MERCADO"), tx("ext-2", "-10.00", "PADARIA")), Map.of());
 
         // Só a linha nova entra; a conhecida é pulada pelo id externo
         assertThat(resultado.transactionsImported()).isEqualTo(1);

@@ -22,7 +22,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
-import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -560,7 +559,7 @@ class PluggySyncServiceTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Nenhuma conexão Pluggy");
 
-        verify(bankStatementService, never()).importFromConnector(any(), anyString(), any(), anyList());
+        verify(bankStatementService, never()).importFromConnector(any(), any(), anyList(), any());
     }
 
     @Test
@@ -763,7 +762,7 @@ class PluggySyncServiceTest {
                 ArgumentCaptor.forClass(ConnectorAccountService.AccountSnapshot.class);
         verify(accountService, org.mockito.Mockito.times(1)).register(eq(user), snapshots.capture());
         assertThat(snapshots.getValue().providerAccountId()).isEqualTo("acc-card");
-        verify(bankStatementService, never()).importFromConnector(any(), anyString(), any(), anyList());
+        verify(bankStatementService, never()).importFromConnector(any(), any(), anyList(), any());
     }
 
     @Test

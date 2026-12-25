@@ -8,7 +8,6 @@ import br.com.economize.model.User;
 import br.com.economize.repository.BankTransactionRepository;
 import br.com.economize.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -39,7 +38,6 @@ import java.util.UUID;
  * Nada aqui soma em receita/despesa: a agregação mensal continua sendo a do
  * AnalyticsService, que exclui perna interna.
  */
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class CardInvoiceService {

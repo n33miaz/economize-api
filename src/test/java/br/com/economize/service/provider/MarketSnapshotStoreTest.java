@@ -269,8 +269,7 @@ class MarketSnapshotStoreTest {
         MarketSnapshotStore rebooted = new MarketSnapshotStore(repository, mapper, clock, Schedulers.immediate());
         when(repository.findById("data:macro")).thenReturn(Optional.of(saved.getValue()));
 
-        MarketSnapshotStore.Snapshot<List<MacroIndicator>> snapshot = rebooted.findPayload("data:macro", MACRO_LIST)
-                .orElseThrow();
+        MarketSnapshotStore.Snapshot<List<MacroIndicator>> snapshot = rebooted.lookupPayload("data:macro", MACRO_LIST).block();
         assertEquals(List.of(cdi), snapshot.payload());
         assertEquals(NOW, snapshot.savedAt());
         assertEquals("Banco Central (SGS)", snapshot.source());

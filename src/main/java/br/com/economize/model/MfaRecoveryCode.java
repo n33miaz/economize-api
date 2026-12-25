@@ -16,7 +16,6 @@ import java.util.UUID;
 @Entity
 @Table(name = "mfa_recovery_codes")
 @Getter
-@Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder

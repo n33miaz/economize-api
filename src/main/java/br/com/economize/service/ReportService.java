@@ -123,7 +123,7 @@ public class ReportService {
                 .totalIncome(income)
                 .totalExpense(expense)
                 .dominantCategory(dominant)
-                .summary(buildSummary(period, income, expense, dominant))
+                .summary(buildSummary(income, expense))
                 .categoriesJson(serialize(byCategory))
                 .build();
         reportRepository.save(report);
@@ -196,7 +196,7 @@ public class ReportService {
      * no próprio card, e repeti-la em texto significaria imprimir a chave de
      * sistema ("OTHER") que o app sabe traduzir e o serviço não.
      */
-    private String buildSummary(Report.Period period, BigDecimal income, BigDecimal expense, String dominant) {
+    private String buildSummary(BigDecimal income, BigDecimal expense) {
         BigDecimal saldo = income.subtract(expense);
         String entrou = Money.brl(income);
         String saiu = Money.brl(expense);

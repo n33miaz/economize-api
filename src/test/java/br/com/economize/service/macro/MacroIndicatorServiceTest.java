@@ -92,7 +92,7 @@ class MacroIndicatorServiceTest {
 
         assertEquals(7, urls.size());
         assertTrue(urls.stream().allMatch(url -> url.endsWith("/dados/ultimos/20?formato=json")));
-        assertEquals(7, snapshotStore.findPayload("data:macro", TYPE).orElseThrow().payload().size());
+        assertEquals(7, snapshotStore.lookupPayload("data:macro", TYPE).block().payload().size());
     }
 
     @Test

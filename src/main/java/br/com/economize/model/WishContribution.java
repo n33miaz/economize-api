@@ -25,7 +25,6 @@ import java.util.UUID;
 @Entity
 @Table(name = "wish_contributions")
 @Getter
-@Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder

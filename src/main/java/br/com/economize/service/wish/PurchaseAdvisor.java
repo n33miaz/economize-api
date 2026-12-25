@@ -50,11 +50,10 @@ public class PurchaseAdvisor {
      * @param weekendShare      parcela do valor gasto em sábado/domingo (0..1)
      * @param daysAfterLanding  mediana de dias úteis entre a queda mais recente e a compra; nulo sem par nenhum
      * @param weeklyDay         dia da semana mais frequente das compras; nulo se a amostra for pequena demais
-     * @param inferredLabel     verdadeiro sempre — quem grava a preferência explícita não passa por aqui
      */
     public record CadenceInference(String cadence, double purchasesPerMonth, double weekendShare,
                                     Integer daysAfterLanding, String weeklyDay, int monthsObserved,
-                                    String confidence, boolean inferredLabel) {
+                                    String confidence) {
     }
 
     public record CardRecommendation(LocalDate bestDay, LocalDate nextClosing, LocalDate invoiceDue,
@@ -70,7 +69,7 @@ public class PurchaseAdvisor {
     public CadenceInference inferCadence(List<PurchaseRecord> purchases, List<LocalDate> landings,
                                           int monthsObserved) {
         if (purchases.isEmpty()) {
-            return new CadenceInference("MONTHLY", 0.0, 0.0, null, null, monthsObserved, "LOW", true);
+            return new CadenceInference("MONTHLY", 0.0, 0.0, null, null, monthsObserved, "LOW");
         }
 
         Map<YearMonth, java.util.Set<LocalDate>> byMonth = new TreeMap<>();
@@ -118,7 +117,7 @@ public class PurchaseAdvisor {
         }
 
         return new CadenceInference(cadence, median, weekendShare, daysAfterLanding, weeklyDay,
-                monthsObserved, confidence, true);
+                monthsObserved, confidence);
     }
 
     private Integer medianDaysAfterLanding(List<PurchaseRecord> purchases, List<LocalDate> landings) {
