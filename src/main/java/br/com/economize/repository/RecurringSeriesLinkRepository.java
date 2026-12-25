@@ -27,7 +27,8 @@ public interface RecurringSeriesLinkRepository extends JpaRepository<RecurringSe
 
     /**
      * Os lançamentos vinculados a estas séries, já com a linha do extrato: só os
-     * conciliados saem do banco, e não o extrato inteiro. O dono é filtro.
+     * conciliados saem do banco, e não o extrato inteiro. O dono é filtro. Saem
+     * do mais recente para o mais antigo, como o extrato.
      *
      * <p>Nunca chame com a lista vazia: {@code in ()} não é SQL válido.
      */
@@ -36,6 +37,7 @@ public interface RecurringSeriesLinkRepository extends JpaRepository<RecurringSe
             from RecurringSeriesLink l
             join BankTransaction t on t.id = l.bankTransactionId
             where t.user.id = :userId and l.seriesId in :seriesIds
+            order by t.date desc, t.id asc
             """)
     List<LinkedTransaction> findLinkedTransactions(@Param("userId") UUID userId,
                                                    @Param("seriesIds") Collection<UUID> seriesIds);

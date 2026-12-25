@@ -127,6 +127,7 @@ class FirstScreensCommandCeilingTest {
     private final Map<Integer, Conta> contas = new HashMap<>();
     /** O apelido estável de cada id gravado, para comparar respostas entre execuções. */
     private final Map<UUID, String> apelidos = new HashMap<>();
+    private int carimbos;
 
     private record Conta(User user, String token) {
     }
@@ -409,8 +410,24 @@ class FirstScreensCommandCeilingTest {
 
     private <T> T gravar(String apelido, T entidade) {
         tx.executeWithoutResult(s -> em.persist(entidade));
-        apelidos.put((UUID) entityManagerFactory.getPersistenceUnitUtil().getIdentifier(entidade), apelido);
+        UUID id = (UUID) entityManagerFactory.getPersistenceUnitUtil().getIdentifier(entidade);
+        apelidos.put(id, apelido);
+        if (entidade instanceof ShoppingItem) carimbar("shopping_items", "created_at", id);
+        if (entidade instanceof FamilyMember) carimbar("family_members", "joined_at", id);
+        if (entidade instanceof Transaction) carimbar("transactions", "transaction_date", id);
         return entidade;
+    }
+
+    /**
+     * Um instante só desta linha, na ordem em que foi gravada. A entidade põe o
+     * carimbo do relógio do servidor, e num relógio grosso duas linhas empatam:
+     * a resposta gravada não pode depender disso.
+     */
+    private void carimbar(String tabela, String coluna, UUID id) {
+        OffsetDateTime instante = dia(2026, 1, 2).plusSeconds(++carimbos);
+        tx.executeWithoutResult(s -> em.createNativeQuery(
+                        "update " + tabela + " set " + coluna + " = :instante where id = :id")
+                .setParameter("instante", instante).setParameter("id", id).executeUpdate());
     }
 
     private User pessoa(String apelido) {

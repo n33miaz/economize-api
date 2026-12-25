@@ -2,6 +2,8 @@ package br.com.economize.repository;
 
 import br.com.economize.model.InvestmentPosition;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
@@ -11,7 +13,9 @@ import java.util.UUID;
 @Repository
 public interface InvestmentPositionRepository extends JpaRepository<InvestmentPosition, UUID> {
 
-    List<InvestmentPosition> findAllByUserIdOrderByNameAsc(UUID userId);
+    /** O mesmo papel pode vir de duas instituições: o id desempata. */
+    @Query("select p from InvestmentPosition p where p.user.id = :userId order by p.name asc, p.id asc")
+    List<InvestmentPosition> findAllByUserIdOrderByNameAsc(@Param("userId") UUID userId);
 
     // Dono validado NA CONSULTA, como em todo o catálogo: posição de outro
     // usuário não retorna linha e a rota responde 404 — id alheio não pode nem

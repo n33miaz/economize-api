@@ -45,7 +45,7 @@ public interface ShoppingTripRepository extends JpaRepository<ShoppingTrip, UUID
             select t from ShoppingTrip t
             where (t.userId = :userId or t.familyGroupId = :groupId)
               and t.status in :statuses
-            order by t.startedAt desc, t.createdAt desc
+            order by t.startedAt desc, t.createdAt desc, t.id asc
             """)
     List<ShoppingTrip> findVisible(@Param("userId") UUID userId,
                                    @Param("groupId") UUID groupId,
@@ -67,7 +67,7 @@ public interface ShoppingTripRepository extends JpaRepository<ShoppingTrip, UUID
             where (t.userId = :userId or t.familyGroupId = :groupId)
               and t.status in :statuses
               and t.closedAt is not null
-            order by t.closedAt desc
+            order by t.closedAt desc, t.id asc
             """)
     List<ShoppingTrip> findVisibleClosed(@Param("userId") UUID userId,
                                          @Param("groupId") UUID groupId,
@@ -80,7 +80,7 @@ public interface ShoppingTripRepository extends JpaRepository<ShoppingTrip, UUID
             where (t.userId = :userId or t.familyGroupId = :groupId)
               and t.status in :statuses
               and t.closedAt >= :start and t.closedAt < :end
-            order by t.closedAt desc
+            order by t.closedAt desc, t.id asc
             """)
     List<ShoppingTrip> findVisibleClosedInWindow(@Param("userId") UUID userId,
                                                  @Param("groupId") UUID groupId,

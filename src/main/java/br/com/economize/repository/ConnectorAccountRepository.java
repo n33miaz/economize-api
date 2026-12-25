@@ -15,7 +15,9 @@ import java.util.UUID;
 @Repository
 public interface ConnectorAccountRepository extends JpaRepository<ConnectorAccount, UUID> {
 
-    List<ConnectorAccount> findAllByUserIdOrderByNameAsc(UUID userId);
+    /** Duas contas podem ter o mesmo nome: o id desempata. */
+    @Query("select a from ConnectorAccount a where a.user.id = :userId order by a.name asc, a.id asc")
+    List<ConnectorAccount> findAllByUserIdOrderByNameAsc(@Param("userId") UUID userId);
 
     // Dono validado NA CONSULTA, como em pluggy_items: conta de outro usuário
     // não retorna linha e a rota responde 404 — id alheio não pode nem confirmar

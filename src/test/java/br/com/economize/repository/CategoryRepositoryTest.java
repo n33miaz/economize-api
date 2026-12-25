@@ -107,6 +107,27 @@ class CategoryRepositoryTest {
         assertThat(repository.findVisibleTo(estranho.getId())).hasSize(1);
     }
 
+    @Test
+    @DisplayName("O catálogo de várias pessoas traz o do sistema e o de cada uma, com o pai, e mais ninguém")
+    void catalogoDeVariasPessoas() {
+        User morador = userRepository.save(user("morador@economize.test"));
+        categoria(null, "Alimentação", "alimentacao", null);
+        Category pet = categoria(dono, "Pet", "pet", null);
+        categoria(dono, "Ração", "racao", pet);
+        categoria(morador, "Moto", "moto", null);
+        categoria(estranho, "Barco", "barco", null);
+
+        List<Category> catalogos = repository.findVisibleToAny(List.of(dono.getId(), morador.getId()));
+
+        assertThat(catalogos).extracting(Category::getName)
+                .containsExactlyInAnyOrder("Alimentação", "Pet", "Ração", "Moto");
+        // Quem chama separa por dono: o dono e o pai de cada linha têm de vir certos
+        assertThat(catalogos).filteredOn(c -> c.getUser() != null && c.getUser().getId().equals(dono.getId()))
+                .extracting(Category::getName).containsExactlyInAnyOrder("Pet", "Ração");
+        assertThat(catalogos).filteredOn(c -> c.getName().equals("Ração")).singleElement()
+                .satisfies(c -> assertThat(c.getParent().getId()).isEqualTo(pet.getId()));
+    }
+
     // ------------------------------------------------------ o que eu USO
 
     @Test

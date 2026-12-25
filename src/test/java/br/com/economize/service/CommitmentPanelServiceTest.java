@@ -699,6 +699,25 @@ class CommitmentPanelServiceTest {
                 .allSatisfy(d -> assertThat(d.dueDates()).allMatch(dia -> dia.getDayOfMonth() == 20));
     }
 
+    @Test
+    @DisplayName("O resolvedor não confia no extrato que recebe: ignorada, estornada e entrada não são dívida")
+    void resolvedorFiltraOExtratoRecebido() {
+        gasto("Loja Alfa - Parcela 1/3", "2026-11-05", "100.00");
+        gasto("Loja Bravo - Parcela 1/3", "2026-11-05", "200.00");
+        gasto("Loja Charlie - Parcela 1/3", "2026-11-05", "300.00");
+        gasto("Loja Delta - Parcela 1/3", "2026-11-05", "400.00");
+        List<BankTransaction> extrato = transactionRepository.findAllByUserIdOrderByDateDesc(user.getId());
+        for (BankTransaction tx : extrato) {
+            if (tx.getDescription().contains("Bravo")) tx.setIgnored(true);
+            if (tx.getDescription().contains("Charlie")) tx.setRefunded(true);
+            if (tx.getDescription().contains("Delta")) tx.setAmount(tx.getAmount().abs());
+        }
+
+        assertThat(recurringDebtResolver.debtsOf(user.getId(), extrato, HOJE, LocalDate.of(2027, 1, 31)))
+                .singleElement()
+                .satisfies(divida -> assertThat(divida.amount()).isEqualByComparingTo("100.00"));
+    }
+
     // ------------------------------------------------------------------
     // duas dívidas sem número na mesma série
     // ------------------------------------------------------------------

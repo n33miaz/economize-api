@@ -24,7 +24,8 @@ public interface CategoryRepository extends JpaRepository<Category, UUID> {
             order by coalesce(p.groupName, c.groupName) asc nulls last,
                      coalesce(p.name, c.name) asc,
                      case when c.parent is null then 0 else 1 end asc,
-                     c.name asc
+                     c.name asc,
+                     c.id asc
             """)
     List<Category> findVisibleTo(@Param("userId") UUID userId);
 

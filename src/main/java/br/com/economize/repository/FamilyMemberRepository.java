@@ -3,6 +3,8 @@ package br.com.economize.repository;
 import br.com.economize.model.FamilyMember;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
@@ -26,7 +28,8 @@ public interface FamilyMemberRepository extends JpaRepository<FamilyMember, UUID
     boolean existsByUserId(UUID userId);
 
     @EntityGraph(attributePaths = {"group", "user", "hiddenCategoryIds", "sharedAccountIds"})
-    List<FamilyMember> findAllByGroupIdOrderByJoinedAtAsc(UUID groupId);
+    @Query("select m from FamilyMember m where m.group.id = :groupId order by m.joinedAt asc, m.id asc")
+    List<FamilyMember> findAllByGroupIdOrderByJoinedAtAsc(@Param("groupId") UUID groupId);
 
     // Membro alvo de uma remoção, amarrado à casa de quem pede: id de membro de
     // OUTRA casa não retorna linha e a rota responde 404, sem confirmar que

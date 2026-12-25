@@ -97,15 +97,18 @@ public class RecurringDebtResolver {
      * As dívidas que ainda cobram entre as duas datas: as das séries de despesa
      * em uso e os planos numerados que ainda não têm série.
      *
-     * @param statement o histórico de {@link BankTransactionRepository#findCountedExpenses},
-     *                  que quem chama já leu
+     * @param statement o histórico que quem chama já leu, normalmente o de
+     *                  {@link BankTransactionRepository#findCountedExpenses}
      */
     public List<RecurringDebt> debtsOf(UUID userId, List<BankTransaction> statement, LocalDate from, LocalDate to) {
         List<RecurringSeries> series = seriesRepository.findAllByUserId(userId).stream()
                 .filter(s -> s.getFlow() == RecurringSeries.Flow.EXPENSE)
                 .toList();
         Map<UUID, List<BankTransaction>> linked = linkedTransactions(userId, series);
-        List<Line> expenses = statement.stream().map(Line::of).toList();
+        // Quem chama pode ter lido o extrato por outra consulta: o que não conta
+        // nas somas e o que entrou não são dívida, venham de onde vierem
+        List<Line> expenses = statement.stream()
+                .filter(tx -> tx.countsInTotals() && tx.getAmount().signum() < 0).map(Line::of).toList();
         Map<String, List<Line>> loose = adoptPlans(series, linked, expenses);
 
         Stream<RecurringDebt> ofSeries = series.stream()
