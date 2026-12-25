@@ -52,6 +52,9 @@ class WatchmanServiceTest {
     @Mock
     private UserRepository userRepository;
 
+    @Mock
+    private RefundReconciliationService refundService;
+
     @InjectMocks
     private WatchmanService service;
 
@@ -179,7 +182,7 @@ class WatchmanServiceTest {
         verify(bankTransactionRepository).clearIgnored(user.getId(), ids);
 
         desfaz(SweepRun.Kind.REFUND, ids);
-        verify(bankTransactionRepository).releaseRefunds(user.getId(), ids);
+        verify(refundService).release(user.getId(), ids);
 
         desfaz(SweepRun.Kind.FAMILY_TRANSFER, ids);
         verify(bankTransactionRepository).clearFamilyTransfer(user.getId(), ids);

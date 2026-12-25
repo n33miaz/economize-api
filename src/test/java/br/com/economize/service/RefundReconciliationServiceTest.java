@@ -12,14 +12,20 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -653,6 +659,427 @@ class RefundReconciliationServiceTest {
         // nome curto demais casaria com meio extrato
         assertThat(RefundReconciliationService.nomeDaCompraCitada("Estorno de \"AB\"")).isNull();
         assertThat(RefundReconciliationService.nomeDaCompraCitada(null)).isNull();
+    }
+
+    // ------------------------------------------------ compra em outra moeda
+    //
+    // Cada lançamento é convertido pela cotação do próprio dia. Mesma moeda e
+    // valores originais iguais e opostos são o mesmo dinheiro, ainda que os
+    // valores convertidos não batam.
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    @DisplayName("Outra moeda, crédito nomeado e cotação MAIOR: estorno inteiro, e a diferença só é relatada")
+    void nomeadoEmOutraMoedaComCotacaoMaior(CapturedOutput output) {
+        BankTransaction credito = emDolar(tx("2026-08-14", "55.40", "Estorno de \"LOJA EXEMPLO\""), "10.00");
+        BankTransaction compra = emDolar(tx("2026-08-12", "-55.00", "LOJA EXEMPLO"), "-10.00");
+        extrato(credito, compra);
+
+        RefundReconciliationService.Outcome resultado = service.sweep(EMAIL, false);
+
+        assertParInteiro(resultado, credito, compra, "55.00");
+        assertThat(output.getAll()).contains("diferença de cotação 0.40");
+    }
+
+    @Test
+    @DisplayName("Outra moeda, crédito nomeado e cotação MENOR: é inteiro, não parcial")
+    void nomeadoEmOutraMoedaComCotacaoMenor() {
+        BankTransaction credito = emDolar(tx("2026-08-14", "54.60", "Estorno de \"LOJA EXEMPLO\""), "10.00");
+        BankTransaction compra = emDolar(tx("2026-08-12", "-55.00", "LOJA EXEMPLO"), "-10.00");
+        extrato(credito, compra);
+
+        assertParInteiro(service.sweep(EMAIL, false), credito, compra, "55.00");
+    }
+
+    @Test
+    @DisplayName("Outra moeda sem o nome da compra: pareia pelo valor original")
+    void semNomeEmOutraMoeda() {
+        BankTransaction credito = emDolar(tx("2026-08-14", "55.40", "Estorno compra"), "10.0000");
+        BankTransaction compra = emDolar(tx("2026-08-12", "-55.00", "LOJA EXEMPLO"), "-10.00");
+        extrato(credito, compra);
+
+        assertParInteiro(service.sweep(EMAIL, false), credito, compra, "55.00");
+    }
+
+    @Test
+    @DisplayName("Duas compras na loja citada: o valor original diz qual voltou, e não a mais recente")
+    void nomeadoPrefereOMesmoValorOriginal() {
+        BankTransaction credito = emDolar(tx("2026-08-14", "55.40", "Estorno de \"LOJA EXEMPLO\""), "10.00");
+        BankTransaction outra = emDolar(tx("2026-08-13", "-165.00", "LOJA EXEMPLO"), "-30.00");
+        BankTransaction compra = emDolar(tx("2026-08-12", "-55.00", "LOJA EXEMPLO"), "-10.00");
+        extrato(credito, outra, compra);
+
+        assertParInteiro(service.sweep(EMAIL, false), credito, compra, "55.00");
+    }
+
+    @Test
+    @DisplayName("Mesmo número em outra moeda, outro valor, outra conta ou fora da janela não é o mesmo dinheiro")
+    void valorOriginalNaoPareiaPorCoincidencia() {
+        BankTransaction credito = emDolar(tx("2026-08-14", "55.40", "Estorno compra"), "10.00");
+        credito.setAccountId(UUID.randomUUID());
+        BankTransaction emEuro = emDolar(tx("2026-08-13", "-60.00", "LOJA EXEMPLO"), "-10.00");
+        emEuro.setOriginalCurrency("EUR");
+        BankTransaction outroValor = emDolar(tx("2026-08-13", "-55.30", "LOJA EXEMPLO"), "-9.99");
+        BankTransaction outraConta = emDolar(tx("2026-08-13", "-55.00", "LOJA EXEMPLO"), "-10.00");
+        outraConta.setAccountId(UUID.randomUUID());
+        BankTransaction antiga = emDolar(tx("2026-08-10", "-55.00", "LOJA EXEMPLO"), "-10.00");
+        BankTransaction semOriginal = tx("2026-08-13", "-10.00", "LOJA EXEMPLO");
+        extrato(credito, emEuro, outroValor, outraConta, semOriginal, antiga);
+
+        RefundReconciliationService.Outcome resultado = service.sweep(EMAIL, false);
+
+        assertThat(resultado.pairs()).isZero();
+        assertThat(resultado.partials()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Compra em outra moeda já abatida em parte: o crédito inteiro abate só o que resta")
+    void outraMoedaRespeitaOQueJaFoiAbatido() {
+        BankTransaction credito = emDolar(tx("2026-08-14", "55.40", "Estorno de \"LOJA EXEMPLO\""), "10.00");
+        BankTransaction compra = emDolar(tx("2026-08-12", "-55.00", "LOJA EXEMPLO"), "-10.00");
+        compra.setRefundedAmount(new BigDecimal("20.00"));
+        extrato(credito, compra);
+
+        RefundReconciliationService.Outcome resultado = service.sweep(EMAIL, false);
+
+        assertThat(resultado.pairs()).isZero();
+        assertThat(resultado.partials()).singleElement().satisfies(parcial -> {
+            assertThat(parcial.refundedAmount()).isEqualByComparingTo("35.00");
+            // 20 dos 55 já tinham voltado: é essa fração do crédito que não coube
+            assertThat(parcial.excessAmount()).isEqualByComparingTo("20.1455");
+        });
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    @DisplayName("Parcial em outra moeda: abate a fração da compra, e a diferença de cotação só vai ao log")
+    void parcialEmOutraMoedaAbateAFracao(CapturedOutput output) {
+        // O convertido (55,44) passa da compra (55,00), mas voltaram 9,90 de 10,00
+        BankTransaction credito = emDolar(tx("2026-08-14", "55.44", "Estorno de \"LOJA EXEMPLO\""), "9.90");
+        BankTransaction compra = emDolar(tx("2026-08-12", "-55.00", "LOJA EXEMPLO"), "-10.00");
+        extrato(credito, compra);
+
+        RefundReconciliationService.Outcome resultado = service.sweep(EMAIL, false);
+
+        assertThat(resultado.pairs()).isZero();
+        assertParcial(resultado.partials(), credito, compra, "54.45", "0");
+        verify(bankTransactionRepository).claimRefund(user.getId(), credito.getId(), compra.getId());
+        assertThat(output.getAll()).contains("diferença de cotação 0.99");
+    }
+
+    @Test
+    @DisplayName("Parcial em outra moeda com cotação MENOR: a fração é a mesma")
+    void parcialEmOutraMoedaComCotacaoMenor() {
+        BankTransaction credito = emDolar(tx("2026-08-14", "20.00", "Estorno de \"LOJA EXEMPLO\""), "5.00");
+        BankTransaction compra = emDolar(tx("2026-08-12", "-55.00", "LOJA EXEMPLO"), "-10.00");
+        extrato(credito, compra);
+
+        assertParcial(service.sweep(EMAIL, false).partials(), credito, compra, "27.50", "0");
+    }
+
+    @Test
+    @DisplayName("Parcial em outra moeda vale igual no cartão (crédito neutro) e na conta")
+    void parcialEmOutraMoedaNoCartaoENaConta() {
+        BankTransaction noCartao = emDolar(tx("2026-08-14", "55.44", "Estorno de \"LOJA CARTAO\""), "9.90");
+        noCartao.setRefunded(true);
+        BankTransaction compraCartao = emDolar(tx("2026-08-12", "-55.00", "LOJA CARTAO"), "-10.00");
+        BankTransaction naConta = emDolar(tx("2026-08-14", "55.44", "Estorno de \"LOJA CONTA\""), "9.90");
+        BankTransaction compraConta = emDolar(tx("2026-08-12", "-55.00", "LOJA CONTA"), "-10.00");
+        UUID cartao = UUID.randomUUID();
+        UUID conta = UUID.randomUUID();
+        noCartao.setAccountId(cartao);
+        compraCartao.setAccountId(cartao);
+        naConta.setAccountId(conta);
+        compraConta.setAccountId(conta);
+        extrato(noCartao, naConta, compraCartao, compraConta);
+
+        List<RefundReconciliationService.Partial> parciais = service.sweep(EMAIL, false).partials();
+
+        assertThat(parciais).hasSize(2);
+        assertParcial(parciais.subList(0, 1), noCartao, compraCartao, "54.45", "0");
+        assertParcial(parciais.subList(1, 2), naConta, compraConta, "54.45", "0");
+    }
+
+    @Test
+    @DisplayName("Três terços na moeda da compra devolvem a compra inteira, sem sobra de arredondamento")
+    void parciaisQueSomamOOriginalZeramACompra() {
+        BankTransaction terceiro = emDolar(tx("2026-08-16", "3.50", "Estorno de \"LOJA EXEMPLO\""), "1.00");
+        BankTransaction segundo = emDolar(tx("2026-08-15", "3.40", "Estorno de \"LOJA EXEMPLO\""), "1.00");
+        BankTransaction primeiro = emDolar(tx("2026-08-14", "3.30", "Estorno de \"LOJA EXEMPLO\""), "1.00");
+        BankTransaction compra = emDolar(tx("2026-08-12", "-10.00", "LOJA EXEMPLO"), "-3.00");
+        extrato(terceiro, segundo, primeiro, compra);
+
+        RefundReconciliationService.Outcome resultado = service.sweep(EMAIL, false);
+
+        assertThat(resultado.partials()).extracting(RefundReconciliationService.Partial::refundedAmount)
+                .usingElementComparator(BigDecimal::compareTo)
+                .containsExactly(new BigDecimal("3.3333"), new BigDecimal("3.3333"), new BigDecimal("3.3334"));
+        assertThat(resultado.partials()).allSatisfy(p -> assertThat(p.excessAmount()).isZero());
+        assertThat(resultado.volume()).isEqualByComparingTo("10.00");
+    }
+
+    @Test
+    @DisplayName("O parcial que completa o original depois de outro já gravado zera a compra; passar de novo não muda nada")
+    void parcialPosteriorCompletaOOriginal() {
+        BankTransaction segundo = emDolar(tx("2026-08-20", "3.60", "Estorno de \"LOJA EXEMPLO\""), "1.00");
+        BankTransaction primeiro = emDolar(tx("2026-08-14", "7.10", "Estorno de \"LOJA EXEMPLO\""), "2.00");
+        BankTransaction compra = emDolar(tx("2026-08-12", "-10.00", "LOJA EXEMPLO"), "-3.00");
+        gravaNasLinhas(segundo, primeiro, compra);
+        extrato(primeiro, compra);
+        assertParcial(service.sweep(EMAIL, false).partials(), primeiro, compra, "6.6666", "0");
+
+        extrato(segundo, primeiro, compra);
+        assertParcial(service.sweep(EMAIL, false).partials(), segundo, compra, "3.3334", "0");
+        assertThat(compra.getNetAmount()).isZero();
+
+        RefundReconciliationService.Outcome terceira = service.sweep(EMAIL, false);
+        assertThat(terceira.partials()).isEmpty();
+        assertThat(terceira.pairs()).isZero();
+        assertThat(compra.getRefundedAmount()).isEqualByComparingTo("10.00");
+    }
+
+    @Test
+    @DisplayName("Parciais que passam do original param no valor da compra, e o que passou é relatado")
+    void parciaisAcimaDoOriginalParamNoTeto() {
+        BankTransaction segundo = emDolar(tx("2026-08-15", "34.00", "Estorno de \"LOJA EXEMPLO\""), "6.00");
+        BankTransaction primeiro = emDolar(tx("2026-08-14", "33.50", "Estorno de \"LOJA EXEMPLO\""), "6.00");
+        BankTransaction compra = emDolar(tx("2026-08-12", "-55.00", "LOJA EXEMPLO"), "-10.00");
+        extrato(segundo, primeiro, compra);
+
+        List<RefundReconciliationService.Partial> parciais = service.sweep(EMAIL, false).partials();
+
+        assertThat(parciais).hasSize(2);
+        assertParcial(parciais.subList(0, 1), segundo, compra, "33.00", "0");
+        // sobraram 2,00 dos 6,00 deste crédito, na cotação dele
+        assertParcial(parciais.subList(1, 2), primeiro, compra, "22.00", "11.1667");
+    }
+
+    @Test
+    @DisplayName("Mesmo valor convertido, originais de moedas ou valores diferentes: não é par")
+    void porValorNaoJuntaDinheirosDiferentes() {
+        BankTransaction credito = emDolar(tx("2026-08-14", "55.00", "Estorno compra"), "10.00");
+        BankTransaction emEuro = emDolar(tx("2026-08-13", "-55.00", "LOJA EXEMPLO"), "-9.00");
+        emEuro.setOriginalCurrency("EUR");
+        BankTransaction outroValor = emDolar(tx("2026-08-13", "-55.00", "LOJA EXEMPLO"), "-10.10");
+        extrato(credito, emEuro, outroValor);
+
+        RefundReconciliationService.Outcome resultado = service.sweep(EMAIL, false);
+
+        assertThat(resultado.pairs()).isZero();
+        assertThat(resultado.partials()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("A compra citada em outra moeda, ou menor no original, cede a vez à que cabe")
+    void nomeadoPulaACompraQueOOriginalDescarta() {
+        BankTransaction credito = emDolar(tx("2026-08-14", "111.00", "Estorno de \"LOJA EXEMPLO\""), "20.00");
+        BankTransaction emEuro = emDolar(tx("2026-08-13", "-180.00", "LOJA EXEMPLO"), "-30.00");
+        emEuro.setOriginalCurrency("EUR");
+        BankTransaction menor = emDolar(tx("2026-08-12", "-112.00", "LOJA EXEMPLO"), "-19.00");
+        BankTransaction compra = emDolar(tx("2026-08-11", "-165.00", "LOJA EXEMPLO"), "-30.00");
+        extrato(credito, emEuro, menor, compra);
+
+        assertParcial(service.sweep(EMAIL, false).partials(), credito, compra, "110.00", "0");
+    }
+
+    @Test
+    @DisplayName("O estorno exato escolhe primeiro, mesmo mais antigo que um parcial da mesma loja")
+    void exatoEscolheAntesDoParcial() {
+        BankTransaction parcial = emDolar(tx("2026-08-14", "16.60", "Estorno de \"LOJA EXEMPLO\""), "3.00");
+        BankTransaction exato = emDolar(tx("2026-08-13", "55.40", "Estorno de \"LOJA EXEMPLO\""), "10.00");
+        BankTransaction de10 = emDolar(tx("2026-08-12", "-55.00", "LOJA EXEMPLO"), "-10.00");
+        BankTransaction de30 = emDolar(tx("2026-08-11", "-165.00", "LOJA EXEMPLO"), "-30.00");
+        gravaNasLinhas(parcial, exato, de10, de30);
+        extrato(parcial, exato, de10, de30);
+
+        RefundReconciliationService.Outcome resultado = service.sweep(EMAIL, false);
+
+        assertThat(resultado.details()).singleElement().satisfies(par -> {
+            assertThat(par.purchaseId()).isEqualTo(de10.getId());
+            assertThat(par.refundId()).isEqualTo(exato.getId());
+        });
+        assertParcial(resultado.partials(), parcial, de30, "16.50", "0");
+        assertThat(resultado.volume()).isEqualByComparingTo("71.50");
+
+        RefundReconciliationService.Outcome deNovo = service.sweep(EMAIL, false);
+        assertThat(deNovo.pairs()).isZero();
+        assertThat(deNovo.partials()).isEmpty();
+        assertThat(de30.getRefundedAmount()).isEqualByComparingTo("16.50");
+    }
+
+    @Test
+    @DisplayName("Duas compras de mesmo original: o estorno inteiro é da intacta, e não da já devolvida em parte")
+    void exatoPrefereACompraIntacta() {
+        BankTransaction credito = emDolar(tx("2026-08-06", "55.50", "Estorno de \"LOJA\""), "10.00");
+        BankTransaction emParte = emDolar(tx("2026-08-05", "-56.00", "LOJA"), "-10.00");
+        emParte.setRefundedAmount(new BigDecimal("28.00"));
+        BankTransaction intacta = emDolar(tx("2026-08-01", "-55.00", "LOJA"), "-10.00");
+        extrato(credito, emParte, intacta);
+
+        assertParInteiro(service.sweep(EMAIL, false), credito, intacta, "55.00");
+    }
+
+    @Test
+    @DisplayName("Com a intacta mais recente que a devolvida em parte, ela continua sendo a escolhida")
+    void exatoPrefereACompraIntactaMaisRecente() {
+        BankTransaction credito = emDolar(tx("2026-08-06", "55.50", "Estorno de \"LOJA\""), "10.00");
+        BankTransaction intacta = emDolar(tx("2026-08-05", "-55.00", "LOJA"), "-10.00");
+        BankTransaction emParte = emDolar(tx("2026-08-01", "-56.00", "LOJA"), "-10.00");
+        emParte.setRefundedAmount(new BigDecimal("28.00"));
+        extrato(credito, intacta, emParte);
+
+        assertParInteiro(service.sweep(EMAIL, false), credito, intacta, "55.00");
+    }
+
+    @Test
+    @DisplayName("As duas compras já devolvidas em parte: o crédito segue indo para a mais recente")
+    void duasDevolvidasEmParteFicaAMaisRecente() {
+        BankTransaction credito = emDolar(tx("2026-08-06", "55.50", "Estorno de \"LOJA\""), "10.00");
+        BankTransaction recente = emDolar(tx("2026-08-05", "-56.00", "LOJA"), "-10.00");
+        recente.setRefundedAmount(new BigDecimal("28.00"));
+        BankTransaction anterior = emDolar(tx("2026-08-01", "-55.00", "LOJA"), "-10.00");
+        anterior.setRefundedAmount(new BigDecimal("11.00"));
+        extrato(credito, recente, anterior);
+
+        assertParcial(service.sweep(EMAIL, false).partials(), credito, recente, "28.00", "27.75");
+    }
+
+    @Test
+    @DisplayName("As mesmas compras sem valor original: a mais recente recebe o crédito, como sempre")
+    void semOriginalAEscolhaEntreIntactaEDevolvidaNaoMuda() {
+        BankTransaction credito = tx("2026-08-06", "55.50", "Estorno de \"LOJA\"");
+        BankTransaction emParte = tx("2026-08-05", "-56.00", "LOJA");
+        emParte.setRefundedAmount(new BigDecimal("28.00"));
+        BankTransaction intacta = tx("2026-08-01", "-55.00", "LOJA");
+        extrato(credito, emParte, intacta);
+
+        assertParcial(service.sweep(EMAIL, false).partials(), credito, emParte, "28.00", "27.50");
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    @DisplayName("Originais acima da compra com cotação MENOR: o excedente sai na moeda da conta, e a cotação é dita")
+    void excedenteComCotacaoMenor(CapturedOutput output) {
+        BankTransaction segundo = emDolar(tx("2026-08-15", "18.00", "Estorno de \"LOJA EXEMPLO\""), "6.00");
+        BankTransaction primeiro = emDolar(tx("2026-08-14", "33.00", "Estorno de \"LOJA EXEMPLO\""), "6.00");
+        BankTransaction compra = emDolar(tx("2026-08-12", "-55.00", "LOJA EXEMPLO"), "-10.00");
+        gravaNasLinhas(segundo, primeiro, compra);
+        extrato(primeiro, compra);
+        assertParcial(service.sweep(EMAIL, false).partials(), primeiro, compra, "33.00", "0");
+        extrato(segundo, primeiro, compra);
+
+        // sobraram 2,00 dos 6,00 do segundo, a 3,00 cada
+        assertParcial(service.sweep(EMAIL, false).partials(), segundo, compra, "22.00", "6.00");
+        assertThat(output.getAll()).contains("excedente 6.00").contains("diferença de cotação -10.00");
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    @DisplayName("Os mesmos créditos sem valor original somam menos que a compra: nada excede, nada é dito")
+    void semOriginalNaoHaExcedenteNemCotacao(CapturedOutput output) {
+        BankTransaction segundo = tx("2026-08-15", "18.00", "Estorno de \"LOJA EXEMPLO\"");
+        BankTransaction primeiro = tx("2026-08-14", "33.00", "Estorno de \"LOJA EXEMPLO\"");
+        BankTransaction compra = tx("2026-08-12", "-55.00", "LOJA EXEMPLO");
+        extrato(segundo, primeiro, compra);
+
+        List<RefundReconciliationService.Partial> parciais = service.sweep(EMAIL, false).partials();
+
+        assertParcial(parciais.subList(0, 1), segundo, compra, "18.00", "0");
+        assertParcial(parciais.subList(1, 2), primeiro, compra, "33.00", "0");
+        assertThat(output.getAll()).doesNotContain("excedente").doesNotContain("cotação");
+    }
+
+    @Test
+    @DisplayName("Só um dos lados com valor original: decide o convertido, nas duas direções")
+    void umLadoSemOriginalUsaOConvertido() {
+        BankTransaction creditoComOriginal =
+                emDolar(tx("2026-08-14", "20.00", "Estorno de \"LOJA ANTIGA\""), "10.00");
+        BankTransaction compraAntiga = tx("2026-08-12", "-55.00", "LOJA ANTIGA");
+        BankTransaction creditoSemOriginal = tx("2026-08-14", "20.00", "Estorno de \"LOJA NOVA\"");
+        BankTransaction compraNova = emDolar(tx("2026-08-12", "-55.00", "LOJA NOVA"), "-10.00");
+        BankTransaction semNome = emDolar(tx("2026-08-14", "70.00", "Estorno compra"), "12.00");
+        BankTransaction mesmoValor = tx("2026-08-13", "-70.00", "OUTRA LOJA");
+        extrato(creditoComOriginal, creditoSemOriginal, semNome, mesmoValor, compraAntiga, compraNova);
+
+        RefundReconciliationService.Outcome resultado = service.sweep(EMAIL, false);
+
+        assertThat(resultado.partials()).hasSize(2);
+        assertParcial(resultado.partials().subList(0, 1), creditoComOriginal, compraAntiga, "20.00", "0");
+        assertParcial(resultado.partials().subList(1, 2), creditoSemOriginal, compraNova, "20.00", "0");
+        assertThat(resultado.details()).singleElement()
+                .satisfies(par -> assertThat(par.purchaseId()).isEqualTo(mesmoValor.getId()));
+    }
+
+    @Test
+    @DisplayName("Sem valor original, o crédito maior que a compra mais recente não procura a anterior")
+    void semOriginalNaoProcuraOutraCompra() {
+        BankTransaction credito = tx("2026-08-14", "60.00", "Estorno de \"LOJA EXEMPLO\"");
+        BankTransaction recente = tx("2026-08-12", "-55.00", "LOJA EXEMPLO");
+        BankTransaction anterior = tx("2026-08-11", "-165.00", "LOJA EXEMPLO");
+        extrato(credito, recente, anterior);
+
+        RefundReconciliationService.Outcome resultado = service.sweep(EMAIL, false);
+
+        assertThat(resultado.pairs()).isZero();
+        assertThat(resultado.partials()).isEmpty();
+    }
+
+    private static void assertParcial(List<RefundReconciliationService.Partial> parciais,
+                                      BankTransaction credito, BankTransaction compra,
+                                      String abatido, String excedente) {
+        assertThat(parciais).singleElement().satisfies(parcial -> {
+            assertThat(parcial.refundId()).isEqualTo(credito.getId());
+            assertThat(parcial.purchaseId()).isEqualTo(compra.getId());
+            assertThat(parcial.refundedAmount()).isEqualByComparingTo(abatido);
+            assertThat(parcial.excessAmount()).isEqualByComparingTo(excedente);
+        });
+    }
+
+    /** As escritas da varredura chegam às linhas, para a passada seguinte ler o que esta gravou. */
+    private void gravaNasLinhas(BankTransaction... linhas) {
+        Map<UUID, BankTransaction> porId = Stream.of(linhas)
+                .collect(Collectors.toMap(BankTransaction::getId, Function.identity()));
+        when(bankTransactionRepository.claimRefund(any(), any(), any())).thenAnswer(chamada -> {
+            BankTransaction credito = porId.get(chamada.<UUID>getArgument(1));
+            if (credito.getRefundOfId() != null) return 0;
+            credito.setRefunded(true);
+            credito.setRefundOfId(chamada.getArgument(2));
+            return 1;
+        });
+        lenient().when(bankTransactionRepository.applyPartialRefund(any(), any(), any())).thenAnswer(chamada -> {
+            BankTransaction compra = porId.get(chamada.<UUID>getArgument(1));
+            compra.setRefundedAmount(compra.getRefundedAmount().add(chamada.getArgument(2)));
+            return 1;
+        });
+        lenient().when(bankTransactionRepository.markAsRefundPair(any(), any())).thenAnswer(chamada -> {
+            Collection<UUID> ids = chamada.getArgument(1);
+            ids.forEach(id -> porId.get(id).setRefunded(true));
+            return ids.size();
+        });
+    }
+
+    private void assertParInteiro(RefundReconciliationService.Outcome resultado, BankTransaction credito,
+                                  BankTransaction compra, String volume) {
+        assertThat(resultado.partials()).isEmpty();
+        assertThat(resultado.details()).singleElement().satisfies(par -> {
+            assertThat(par.purchaseId()).isEqualTo(compra.getId());
+            assertThat(par.refundId()).isEqualTo(credito.getId());
+        });
+        // o que deixou de contar como gasto é a compra, e não o crédito
+        assertThat(resultado.volume()).isEqualByComparingTo(volume);
+        verify(bankTransactionRepository).claimRefund(user.getId(), credito.getId(), compra.getId());
+        verify(bankTransactionRepository).markAsRefundPair(user.getId(), List.of(compra.getId()));
+        verify(bankTransactionRepository, never()).applyPartialRefund(any(), any(), any());
+    }
+
+    private void extrato(BankTransaction... linhas) {
+        when(bankTransactionRepository.findAllByUserIdOrderByDateDesc(user.getId())).thenReturn(List.of(linhas));
+    }
+
+    private static BankTransaction emDolar(BankTransaction tx, String original) {
+        tx.setOriginalAmount(new BigDecimal(original));
+        tx.setOriginalCurrency("USD");
+        return tx;
     }
 
     /** A compra e o estorno dela, no mesmo dia — o formato dos oito pares reais. */

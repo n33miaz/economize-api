@@ -89,7 +89,8 @@ public class AccountDataExporter {
                     "select * from users where id = :uid"),
             new Export("lancamentos.csv", "bank_transactions",
                     "Lançamentos do extrato (importados de arquivo, do banco conectado ou manuais), "
-                            + "com categoria, revisão e marcas (transferência, estorno, ignorado).",
+                            + "com categoria, revisão, marcas (transferência, estorno, ignorado) "
+                            + "e, na compra em outra moeda, o valor e a moeda originais.",
                     "select * from bank_transactions where user_id = :uid order by created_at, id"),
             new Export("extratos_importados.csv", "statement_uploads",
                     "Arquivos de extrato enviados: nome, formato e quantos lançamentos cada um trouxe.",
